@@ -1,0 +1,1451 @@
+/*
+ * Orchestrator: watches the strangers' video + audio, asks PartnerJudge what to do,
+ * presses Next when a male (or a group chat) is detected, and keeps the on-page panel up to date.
+ */
+(async function main() {
+  const CRGA = globalThis.CRGA;
+  if (!CRGA) return;
+  // An older copy of this script (from before an extension update) may still be running in this
+  // world: stop it before starting.
+  const swappedIn = typeof window.__crgaDispose === 'function';
+  if (swappedIn) {
+    try {
+      window.__crgaDispose();
+    } catch (_) {
+      /* ignore */
+    }
+  }
+  // Keep our own references: a later update re-defines the CRGA.* modules.
+  const { face, voice, media, skipper, spotter } = CRGA;
+  const bodyNet = CRGA.bodyNet;
+  const ear = CRGA.ear;
+  const BUILD = CRGA.BUILD;
+  const isTop = window.top === window;
+  const log = (...a) => console.debug('[GenderFilter]', ...a);
+  // Troubleshooting: run  localStorage.crgaDebug = 1  in the site's console, reload => per-frame logs.
+  let debug = false;
+  try {
+    debug = !!localStorage.getItem('crgaDebug');
+  } catch (_) {
+    /* storage blocked */
+  }
+
+  // Register our stop handle NOW, before the first await: a newer copy injected while this one
+  // is still starting must be able to stop it (otherwise both run and every skip is doubled).
+  let disposed = false;
+  let cleanup = null;
+  const stopThis = () => (cleanup ? cleanup() : (disposed = true));
+  window.__crgaDispose = stopThis;
+  const alive = () => {
+    try {
+      return !disposed && !!(chrome.runtime && chrome.runtime.id);
+    } catch (_) {
+      return false;
+    }
+  };
+
+  // An update swapped in while you're talking to someone: a pause, and her protection, carry over.
+  let carried = window.__crgaCarry && Date.now() - window.__crgaCarry.at < 30000 ? window.__crgaCarry : null;
+  window.__crgaCarry = null;
+
+  let settings = await CRGA.loadSettings();
+  let stats = await CRGA.loadStats();
+  if (disposed) return; // replaced by a newer copy while loading
+  // Off, but not by the popup's switch: a pause from before (older versions kept it until you pressed
+  // Resume). It was for one person.
+  const oldPause = !settings.enabled && !settings.offAt;
+  if (oldPause) {
+    settings.enabled = true;
+    if (isTop) CRGA.saveSettings({ enabled: true });
+  }
+  const judge = new CRGA.PartnerJudge(settings);
+  const estimator = new CRGA.VoiceGenderEstimator(settings);
+  const groups = new CRGA.GroupWatch();
+
+  const state = {
+    phase: 'waiting', // waiting | loading | active | cooldown | error
+    partnerKey: null,
+    skippedKey: null, // key of the stranger(s) we just skipped
+    videoRect: null, // where the stranger's video is on the page
+    lastInput: { next: -Infinity, other: -Infinity }, // when you last pressed something on the site
+    touchedAt: -Infinity, // when you last clicked or typed anything here
+    nobodySince: null, // when the last stranger went, while nobody has come after them
+    askedYou: false, // you were called over because the site needs you (once, until somebody new comes)
+    noPicture: false, // connected, but their video hasn't delivered a picture yet
+    unwatched: false, // the filter was paused: who ended that chat is unknown
+    alerted: false, // you were already called over for this stranger ('maybe': gently, not sure about her yet)
+    splitSeen: 0, // frames in a row in which one video showed two people's videos put together
+    press: null, // the last press on Next, until we know whether it worked
+    again: false, // the filter is still trying to skip the stranger it already skipped (and counted)
+    cooldownUntil: 0,
+    lastSkipAt: -Infinity,
+    lookFrom: 0, // no face is judged before this
+    lastResult: null,
+    remotes: [],
+    first: [], // tracks of who was here when this chat started
+    leaving: '', // key of the stranger before this one, who was skipped or left: may still be on their way out
+    partnerSince: 0, // when the current stranger appeared
+    lastVoiceAt: -Infinity, // last time we heard them speak (or, once they have, you)
+    pause: (carried && carried.pause) || (oldPause && swappedIn ? { key: null } : null), // { key }: paused for this stranger (key null: for the next one)
+    error: null,
+  };
+
+  // ---------- counters ----------
+  // `stats` = all-time totals (shared by all tabs), `session` = since this page was opened.
+  const session = { males: 0, females: 0, unclear: 0, groups: 0 };
+  const encounters = new CRGA.EncounterTracker();
+  let pending = {}; // deltas not yet written to storage
+  let statsTimer = null;
+  function addStat(kind, delta = 1) {
+    pending[kind] = (pending[kind] || 0) + delta;
+    stats = { ...stats, [kind]: Math.max(0, (stats[kind] || 0) + delta) };
+    clearTimeout(statsTimer);
+    statsTimer = setTimeout(flushStats, 300);
+  }
+  // One write at a time: addStats reads the stored totals, adds, and writes them back, so two
+  // overlapping flushes (slow storage on a busy computer) would lose one of the increments.
+  let flushChain = Promise.resolve();
+  function flushStats() {
+    flushChain = flushChain
+      .then(async () => {
+        if (!alive()) return;
+        const deltas = pending;
+        pending = {};
+        if (Object.keys(deltas).length) stats = { ...(await CRGA.addStats(deltas)) };
+      })
+      .catch((e) => console.warn('[GenderFilter] could not save the counters', e))
+      .then(() => !disposed && render());
+    return flushChain;
+  }
+  /** Apply EncounterTracker changes to the session and all-time counters. */
+  const countLog = []; // diagnostics: "new stranger" and counter changes, in order
+  function count(changes) {
+    if (changes.length) countLog.push(changes.map((c) => `${c.kind}${c.delta > 0 ? '+' : '-'}`).join(' '));
+    if (countLog.length > 120) countLog.shift();
+    for (const { kind, delta } of changes) {
+      session[kind] = Math.max(0, (session[kind] || 0) + delta);
+      addStat(kind, delta);
+    }
+  }
+
+  // ---------- who ended the chat: the filter, you, or them ----------
+  const { whoEnded } = CRGA;
+  const ends = { filter: 0, you: 0, them: 0 }; // since this page was opened
+  const endLog = []; // diagnostics
+  /** @param by 'filter' | 'you' (we just pressed Next for that reason) or null: the stranger is gone, find out */
+  function chatEnded(by, why = '') {
+    const who = whoEnded(by, state.lastInput, performance.now());
+    state.lastInput = { next: -Infinity, other: -Infinity }; // that press is used up: not for the next stranger
+    ends[who]++;
+    endLog.push(why ? `${who}: ${why}` : who);
+    if (endLog.length > 30) endLog.shift();
+    hud.showEnded(who, why, state.videoRect);
+    log('chat ended by', who, why);
+    noteChat(who, why);
+  }
+
+  // The last chats, for "Copy diagnostics": who ended each one, why, and what the models said about the
+  // face in its last frames. Numbers only, no pictures. Kept in this browser (also after the page
+  // is reloaded), so that a wrong skip can still be explained later.
+  const CHATS_KEPT = 60;
+  let recentChats = [];
+  let chatsTimer = null;
+  const recentLoaded = chrome.storage.local.get('recentChats').then(
+    (r) => (recentChats = [...(r.recentChats || []), ...recentChats].slice(-CHATS_KEPT)),
+    () => {},
+  );
+  function noteChat(who, why) {
+    const n = (x) => (x == null ? '-' : Math.round(x * 100));
+    const c = { at: Date.now(), s: Math.round((performance.now() - state.partnerSince) / 100) / 10, who };
+    if (why) c.why = why;
+    if (judge.femaleConfirmed) c.female = judge.femaleBy; // 'face' | 'voice' | 'you' (pressed Keep)
+    if (state.alerted) c.called = state.alerted === true ? 'yes' : state.alerted;
+    if (bodyNet && !bodyNet.ready) c.secondModel = 'not loaded';
+    // per frame, per face: male % shown (face model / second model), size, how sure it is a face
+    if (judge.history.length) c.faces = judge.history.slice(-6).map((h) => h.faces.map((f) => `${n(f.male)} (${n(f.net)}/${n(f.clip)}) ${f.px}px s${n(f.score)}${f.dim ? ' dim' : ''}`).join(' + '));
+    if (judge.bodyHistory.length) c.body = judge.bodyHistory.map(n);
+    if (state.lastVoiceAt > -Infinity) c.talked = `${Math.round((performance.now() - state.lastVoiceAt) / 1000)} s before the end${ear.heardAt > state.partnerSince ? '' : ' (pitch only)'}`;
+    if (groups.since != null) c.groupAfterMs = Math.round(performance.now() - groups.since); // since their second video came
+    if (judge.voiceVerdict) c.voice = `${judge.voiceVerdict.gender} ${Math.round(judge.voiceVerdict.f0)} Hz`;
+    if (judge.voiceHeld) c.voiceHeld = `male ${Math.round(judge.voiceHeld.f0)} Hz, but looked female (${judge.lookedFemale ? 'face' : 'hair/body'})`;
+    remember(c);
+  }
+  function remember(c) {
+    recentChats.push(c);
+    if (recentChats.length > CHATS_KEPT) recentChats.shift();
+    clearTimeout(chatsTimer);
+    chatsTimer = setTimeout(saveChats, 2000);
+  }
+  const saveChats = () => recentLoaded.then(() => chatsTimer && chrome.storage.local.set({ recentChats })).then(() => (chatsTimer = null)).catch(() => {});
+  /** Your own clicks and keys on the site (ours are not "trusted" events, so they don't count). */
+  function onYourInput(e) {
+    if (!e.isTrusted || disposed) return;
+    state.touchedAt = performance.now();
+    const path = e.composedPath ? e.composedPath() : [e.target];
+    if (path.some((el) => el instanceof Element && el.hasAttribute('data-crga-ui'))) return; // our panel
+    if (e.type === 'keydown') {
+      // typing a message isn't skipping; Escape can be, also from the chat box
+      const typing = path.some((el) => el instanceof Element && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable));
+      if (e.repeat || (typing && e.key !== 'Escape') || /^(Shift|Control|Alt|Meta|Tab|CapsLock)$/.test(e.key)) return;
+      state.lastInput.other = performance.now();
+      return;
+    }
+    const next = skipper.find();
+    if (next && path.includes(next)) state.lastInput.next = performance.now();
+    else if (path.some((el) => el instanceof Element && el.matches('button, [role="button"], a, input[type="button"], input[type="submit"]'))) state.lastInput.other = performance.now();
+  }
+  window.addEventListener('pointerdown', onYourInput, true);
+  window.addEventListener('keydown', onYourInput, true);
+
+  // ---------- a woman is on screen: call you over ----------
+  const alarm = CRGA.createAlert({
+    onStop: (why) => {
+      spotter.talk(null);
+      if (state.alerted && (why === 'you' || why === 'talked')) state.alerted = true; // you know: no second call
+      log('alert stopped:', why);
+    },
+  });
+  // Say anything and it stops. Not at once (someone may be talking in your room just then: one chime
+  // and flash always come through), and not for her voice coming out of your loudspeakers.
+  const TALK_AFTER_MS = 1200;
+  const ECHO_MS = 300;
+  let theyTalkedAt = -Infinity; // last time the stranger was talking (during an alert)
+  function listenForYou() {
+    const since = performance.now();
+    spotter.talk(() => {
+      const now = performance.now();
+      if (now - since < TALK_AFTER_MS) return;
+      if (now - theyTalkedAt < ECHO_MS) spotter.notYou();
+      else alarm.stop('talked');
+    });
+  }
+  /**
+   * The filter can't go on by itself: call you over, once. You may be at another computer, and
+   * otherwise only think that no women are online.
+   */
+  function siteNeedsYou(why, text) {
+    if (state.askedYou) return;
+    state.askedYou = true;
+    log('needs you:', why);
+    remember({ at: Date.now(), needsYou: why, buttons: visibleButtons().slice(0, 15) });
+    if (alarm.active || settings.alertSite === false || (!settings.alertSound && !settings.alertFlash)) return;
+    hud.hideEnded();
+    alarm.start({ text, sound: settings.alertSound, flash: settings.alertFlash, gentle: true, site: true });
+    listenForYou();
+  }
+  /** Nobody is here. For so long, and without you having done anything (like pressing Stop), that something is wrong? */
+  function checkNobody() {
+    const now = performance.now();
+    if (state.nobodySince == null || now - state.nobodySince < settings.nobodyMs) return;
+    if (state.touchedAt > state.nobodySince - 3000 || document.visibilityState !== 'visible') return;
+    const s = Math.round(settings.nobodyMs / 1000);
+    siteNeedsYou(`nobody for ${s} s`, `Nobody for ${s === 60 ? 'a minute' : `${s} s`}: does the site need you?`);
+  }
+  /**
+   * Somebody the filter can't decide about (a dark camera with people talking in the background, a face
+   * between the two) may be there for a long time without you knowing. Not if you are with them already.
+   */
+  function checkUndecided() {
+    const now = performance.now();
+    if (now - state.partnerSince < settings.undecidedMs || judge.locked || judge.decided || state.alerted) return;
+    if (state.touchedAt > state.partnerSince || now - spotter.youTalkedAt < 20000) return;
+    siteNeedsYou(`undecided for ${Math.round(settings.undecidedMs / 1000)} s`, "Can't decide about this one: have a look");
+  }
+  /** @param reason 'female-face' | 'female-voice' | 'maybe' (undecided, but probably a woman: a gentle call) */
+  function callYou(reason) {
+    const maybe = reason === 'maybe';
+    if (state.alerted === true || (maybe && state.alerted) || groupOnScreen() || !judge.alone()) return; // (a group is about to be skipped, also two women)
+    state.alerted = maybe ? 'maybe' : true;
+    if (!settings.alertSound && !settings.alertFlash) return;
+    log('alert:', reason);
+    hud.hideEnded(); // about the last stranger: not on top of this
+    const text = maybe ? 'Maybe a woman: have a look' : reason === 'female-voice' ? "Woman's voice (camera dark or no face)" : 'Woman on screen';
+    alarm.start({ text, sound: settings.alertSound, flash: settings.alertFlash, gentle: maybe });
+    listenForYou();
+  }
+
+  // ---------- HUD ----------
+  document.querySelectorAll('[data-crga-ui]').forEach((el) => el.remove()); // leftovers of an old version
+  const hud = CRGA.createHud({
+    onToggle: () => togglePause(),
+    onSkipNow: () => manualSkip(),
+    onKeep: () => manualKeep(),
+    onTeachWord: (id) => teachWord(id),
+  });
+  hud.setVisible(settings.showHud);
+  if (isTop) hud.mount();
+
+  const pct = (p) => `${Math.round(p * 100)}%`;
+  function buildView() {
+    const now = performance.now();
+    const rule = {
+      male: judge.activeRule().threshold,
+      female: settings.femaleThreshold,
+      minScore: settings.minDetectionScore,
+      lowLightMinScore: settings.lowLightMinDetectionScore,
+      minSize: settings.minFaceSize,
+    };
+    const v = { enabled: filterOn(), stats, session, ends, rule, build: BUILD, words: { skip: wordView('skip'), pause: wordView('pause') } };
+    if (!settings.enabled) return { ...v, dot: '', status: `Off (Resume or ${/Mac/.test(navigator.platform) ? '⌥ Option' : 'Alt'}+Shift+G)`, voice: '–' };
+    if (state.pause) {
+      const here = state.pause.key && state.partnerKey;
+      return { ...v, dot: '', status: here ? 'Paused for this person. On again with the next one.' : state.pause.key ? 'Paused. On again with the next person.' : 'Paused for the next person, then on again.', voice: '–' };
+    }
+    if (state.phase === 'error') return { ...v, dot: 'err', status: `Error: ${state.error}`, statusKind: 'skip' };
+    if (state.phase === 'loading') return { ...v, dot: 'busy', status: 'Loading face model…' };
+    if (state.phase === 'waiting') return { ...v, dot: 'on', status: 'Waiting for a video chat…' };
+    if (state.phase === 'cooldown') return { ...v, dot: 'busy', status: 'Skipped. Waiting for the next person…', statusKind: 'skip', faces: [] };
+
+    const res = state.lastResult;
+    const locked = judge.locked && !judge.decided;
+    const faces = res && !locked ? res.faces : [];
+    let faceNote = locked ? 'not checked any more (protected)' : res && res.none ? 'no picture yet' : res && res.dark ? 'camera dark' : 'no face';
+    const body = state.lastBody;
+    if (!locked && body && !judge.faceDecides(now) && now - body.at < 3000) {
+      const top = body.man >= body.woman && body.man >= body.none ? `man ${pct(body.man)}` : body.woman >= body.none ? `woman ${pct(body.woman)}` : 'nobody';
+      faceNote += ` · hair/body: ${top}`;
+    }
+
+    let voiceText;
+    const vs = voice.status();
+    if (!settings.voiceEnabled) voiceText = 'off';
+    else if (judge.voiceVerdict) voiceText = `${judge.voiceVerdict.gender} voice · ${Math.round(judge.voiceVerdict.f0)} Hz`;
+    else if (judge.femaleBy === 'face') voiceText = 'not needed (female face seen)';
+    else if (judge.faceVisible(now)) voiceText = 'not needed (face visible)';
+    else if (judge.voiceHeld) voiceText = `${Math.round(judge.voiceHeld.f0)} Hz sounds male, but looks female: listening on`;
+    else if (vs === 'no-audio') voiceText = 'no audio from stranger';
+    else if (vs === 'blocked') voiceText = 'click the page once to enable audio';
+    else if (estimator.voicedSeconds > 0) voiceText = `listening… ${estimator.voicedSeconds.toFixed(1)}s · ~${Math.round(estimator.medianF0())} Hz`;
+    else voiceText = now - state.lastVoiceAt < 1500 ? 'they are talking…' : 'listening for a voice…';
+
+    let status;
+    let statusKind = '';
+    if (groupOnScreen() && !judge.keptByUser) {
+      status = `Group chat (${Math.max(2, state.remotes.length) + 1} people): skipping…`;
+      statusKind = 'skip';
+    } else {
+      switch (judge.summary(now)) {
+        case 'kept-by-user':
+          status = 'Kept by you ✓ (no auto-skip)';
+          statusKind = 'keep';
+          break;
+        case 'female-face':
+          status = locked ? 'Female: staying ✓ (no auto-skip)' : 'Female: staying ✓ (watching for men)';
+          statusKind = 'keep';
+          break;
+        case 'female-voice':
+          status = locked ? 'Female voice: staying ✓ (no auto-skip)' : 'Female voice: staying ✓ (watching faces)';
+          statusKind = 'keep';
+          break;
+        case 'checking-face':
+          status = judge.leansFemale ? 'Looks female, making sure…' : 'Checking face…';
+          break;
+        case 'skip':
+          status = 'Male: skipping…';
+          statusKind = 'skip';
+          break;
+        default: {
+          const left = judge.idleRemaining(now, state.partnerSince, state.lastVoiceAt);
+          const bp = judge.bodyProgress();
+          if (bp.male > 0) {
+            status = `No face, but looks like a man (${bp.male}/${bp.needed})…`;
+            statusKind = 'skip';
+          } else if (left != null && canHear()) status = state.lastVoiceAt > -Infinity ? `No face, quiet now. Skipping in ${Math.ceil(left / 1000)} s unless one of you talks` : `No face, silent. Skipping in ${Math.ceil(left / 1000)} s unless they talk`;
+          else status = settings.voiceEnabled ? 'No face. Listening…' : 'No face. Waiting.';
+        }
+      }
+    }
+    return { ...v, dot: 'on', faces, faceNote, voice: voiceText, status, statusKind };
+  }
+  const render = () => {
+    if (!disposed && hud.mounted) hud.render(buildView());
+  };
+
+  // ---------- pause: for one person, then the filter goes on again by itself ----------
+  // (Off for good is the switch in the popup: settings.enabled.)
+  function filterOn() {
+    return settings.enabled && !state.pause;
+  }
+  /** Is a stranger on screen right now (not one that is being skipped already)? */
+  const someoneHere = () => !!state.partnerKey && !state.skippedKey && state.remotes.length > 0 && state.remotes.every((r) => r.track.readyState === 'live');
+  const samePeople = (a, b) => a.split('+').some((id) => b.split('+').includes(id));
+  /** Has the stranger we know about gone in this very moment? (The checks notice it only when they're done.) */
+  const justLeft = (key) => !!key && !samePeople(key, media.findRemoteVideos().map((r) => r.track.id).join('+'));
+  function pause(why = '') {
+    const here = someoneHere();
+    state.pause = { key: here ? state.partnerKey : null };
+    if (judge.decided) judge.reset(); // (a skip that was waiting for its turn)
+    if (here) state.alerted = true; // you are with them already
+    estimator.resetUtterance();
+    state.lastResult = null;
+    groups.reset();
+    state.splitSeen = 0;
+    alarm.stop('you');
+    hud.clearBoxes();
+    if (here) hud.showNote('Filter paused for this person', why, state.videoRect);
+    hud.flash(here ? 'Paused for this person. The filter goes on again with the next one.' : 'Paused for the next person, then the filter goes on again. (Off for good: the switch in the popup.)', 'info', here ? 3000 : 5000);
+    log('paused for', here ? 'this person' : 'the next person', why);
+    render();
+  }
+  function resume(nextPerson) {
+    if (!state.pause) return;
+    state.pause = null;
+    hud.hideNote();
+    log('filter on again:', nextPerson ? 'next person' : 'you');
+    if (!nextPerson) {
+      // the same person: what was known about them still counts, the waiting times start again
+      state.partnerSince = performance.now();
+      if (state.lastVoiceAt > -Infinity) state.lastVoiceAt = performance.now();
+    }
+    hud.flash(nextPerson ? 'Next person: the filter is on again' : 'Filter on', 'info', 2000);
+    render();
+  }
+  /** The panel's Pause / Resume button, and the keyboard shortcut. */
+  function togglePause() {
+    if (!settings.enabled) CRGA.saveSettings({ enabled: true, offAt: 0 });
+    else if (state.pause) resume(false);
+    else pause();
+  }
+  /** Called with whoever is on screen now: is the pause over? */
+  function checkPause(key) {
+    const p = state.pause;
+    if (p.key == null) {
+      // (pressed while nobody was there; the one just skipped may still be on their way out)
+      if (key !== state.skippedKey) p.key = key;
+    } else if (samePeople(p.key, key)) p.key = key; // the same chat (also when somebody joins or leaves it)
+    else resume(true);
+  }
+  /** You said your pause word. */
+  function wordPause() {
+    if (!settings.enabled || settings.wordEnabled === false) return;
+    if (!someoneHere()) hud.flash('Heard your pause word, but nobody is here right now', 'info', 2500);
+    else if (!state.pause) pause('you said your pause word');
+    else hud.showNote('Filter paused for this person', 'already', state.videoRect);
+  }
+
+  // ---------- spoken words ----------
+  function wordView(id) {
+    const st = spotter.status(id);
+    if (st === 'teaching') return { text: 'teaching…', button: 'Cancel' };
+    if (st === 'none') return { text: 'not set', button: 'Teach' };
+    const button = 'Change';
+    if (settings.wordEnabled === false) return { text: 'off', button };
+    if (st === 'listening') return { text: 'listening ✓', on: true, button };
+    if (st === 'blocked') return { text: 'click the page once', button };
+    if (st === 'loading') return { text: 'starting…', button };
+    if (st === 'error') return { text: 'microphone problem', button };
+    return { text: 'set ✓', button };
+  }
+  const WORD_MS = 600; // saying a word and hearing it takes longer than that
+  /** You said your skip word: skip whoever is there (also someone protected: it's you deciding). */
+  function wordSkip() {
+    if (!settings.enabled || settings.wordEnabled === false || !state.partnerKey || !state.remotes.length) return;
+    const now = performance.now();
+    if (now - state.lastSkipAt < 1000) return; // already on the way to the next person
+    // it was meant for the one who left by themselves while you were saying it
+    if (now - state.partnerSince < WORD_MS || justLeft(state.partnerKey)) return void log('skip word: they had just left');
+    manualSkip('you said your skip word');
+  }
+  async function teachWord(id = 'skip') {
+    if (spotter.teaching) {
+      spotter.cancelTeach();
+      return;
+    }
+    const esc = (e) => e.key === 'Escape' && spotter.cancelTeach();
+    window.addEventListener('keydown', esc, true);
+    hud.mount();
+    const r = await spotter.teach({
+      id,
+      say: (text) => {
+        hud.showBanner(text);
+        render();
+      },
+    });
+    window.removeEventListener('keydown', esc, true);
+    if (disposed) return;
+    const name = id === 'pause' ? 'Pause word' : 'Skip word';
+    if (r.ok) hud.flash(r.tested ? (id === 'pause' ? 'Pause word works ✓ Say it to pause the filter for the person on screen.' : 'Skip word works ✓ Say it any time to skip.') : `${name} saved, but I didn't hear the test. Try it in a chat, or teach it again.`, r.tested ? 'keep' : 'warn', 6000);
+    else if (r.cancelled) hud.flash('Teaching cancelled', 'info', 2000);
+    else hud.flash(`${name} not saved: ${r.problem}.`, 'warn', 9000);
+    render();
+  }
+  spotter.onWord = (id) => (id === 'pause' ? wordPause() : wordSkip());
+  spotter.init().then(render, (e) => console.warn('[GenderFilter] spoken words', e));
+
+  // ---------- group chats ----------
+  const groupOnScreen = () => settings.skipGroups && (groups.since != null || state.splitSeen > 0);
+  /** One video that is two people's videos put together, with a face in each half? */
+  function twoInOne(video, res) {
+    const faces = judge.usableFaces(res.faces);
+    if (faces.length < 2 || !video.videoWidth) return false;
+    const axis = media.splitScreen(video);
+    if (!axis) return false;
+    const middle = ((axis === 'x' ? video.videoWidth : video.videoHeight) * res.scale) / 2;
+    const at = faces.map((f) => (axis === 'x' ? f.x + f.width / 2 : f.y + f.height / 2));
+    return at.some((v) => v < middle) && at.some((v) => v > middle);
+  }
+  const SPLIT_FRAMES = 3;
+  const TOGETHER_INTERVAL_MS = 100;
+  const framesOf = (v) => (v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality().totalVideoFrames : 0);
+  /** The most people in any one of these stranger videos. */
+  const peopleIn = (analysed) => Math.max(0, ...analysed.map((a) => CRGA.peopleIn(judge.usableFaces(a.res.faces))));
+  function skipGroup(people) {
+    encounters.markSeen();
+    judge.decided = { action: 'skip', reason: 'group', people };
+    handleDecision(judge.decided);
+  }
+
+  // ---------- did the press work? ----------
+  // The site may want a second press ("Really?"), or miss one: if the same person is still there,
+  // moving, a second later, press again (at most twice).
+  const PRESS_CHECK_MS = 1000;
+  // A site that always wants two: once two skips in a row took exactly two presses, the second one comes
+  // after QUICK_CHECK_MS, if the button then says the same as it did those times. If not (or they are
+  // gone), the usual check decides. Every 8th skip looks the slow way again.
+  const QUICK_CHECK_MS = 300;
+  const wantsTwo = { times: 0, asks: null, skips: 0 };
+  const buttonSays = (el) => (el && el.isConnected ? `${el.textContent} ${el.getAttribute('aria-label') || ''}`.trim().slice(0, 60) : '');
+  const pressLog = []; // diagnostics
+  /** @param asked what the button said when this second press turned out to be needed */
+  function pressed(r, by, tries = 1, asked = null) {
+    const remote = state.remotes[0];
+    const p = { at: performance.now(), by, tries, asked, el: r.el, how: r.how, track: remote && remote.track.id, ids: state.remotes.map((x) => x.track.id), video: remote && remote.video, sig: remote && media.signature(remote.video) };
+    state.press = p;
+    pressLog.push({ by, how: r.how });
+    if (pressLog.length > 20) pressLog.shift();
+    p.log = pressLog[pressLog.length - 1];
+    if (!p.track) return;
+    const frames = () => framesOf(p.video);
+    const check = (ms, act) => {
+      const first = Math.max(50, ms - 400);
+      let before = 0;
+      const look = () => {
+        if (!alive() || p.done) return;
+        // the same video, still moving, and still the same room and person in it?
+        const all = media.findRemoteVideos();
+        // somebody new is there: it worked, and the old one is only still on the way out
+        if (all.some((x) => !p.ids.includes(x.track.id))) return act(false);
+        const now = all.find((x) => x.track.id === p.track);
+        // (both pictures black: can't tell. You asked for it: press again. The filter looks again anyway.)
+        const sig = now && media.signature(now.video);
+        const same = p.sig && sig ? CRGA.sameScene(p.sig, sig) : false;
+        act(!!now && !now.track.muted && frames() > before && (same === true || (same === null && by !== 'filter')));
+      };
+      // (the second timer starts when the first is done: both late on a busy page, there would be no time between them)
+      setTimeout(() => {
+        before = frames();
+        setTimeout(look, ms - first);
+      }, first);
+    };
+    const again = (asks) => {
+      p.done = true;
+      const r2 = skipper.skip(settings, p.el);
+      log('still there: pressed again', r2.how);
+      if (!r2.ok) return;
+      if (by !== 'you') hud.markPress(r2.el, r2.rect, 'Pressed Next again: still there');
+      state.lastSkipAt = performance.now();
+      state.cooldownUntil = state.lastSkipAt + settings.postSkipCooldownMs;
+      pressed(r2, by, tries + 1, asks);
+    };
+    if (tries === 1 && wantsTwo.times >= 2 && ++wantsTwo.skips % 8 !== 0) {
+      check(QUICK_CHECK_MS, (there) => {
+        const says = buttonSays(p.el);
+        p.log.after300ms = !there ? 'gone' : says !== wantsTwo.asks ? `button says "${says}"` : 'still there';
+        if (p.log.after300ms !== 'still there' || state.press !== p || !filterOn()) return;
+        again(wantsTwo.asks);
+      });
+    }
+    check(PRESS_CHECK_MS, (there) => {
+      p.log.after1s = there ? 'still there' : 'gone';
+      if (!there) {
+        // (noted even if the next person has been skipped meanwhile: that can take less than a second)
+        wantsTwo.times = tries === 2 ? (asked === wantsTwo.asks ? wantsTwo.times + 1 : 1) : 0;
+        wantsTwo.asks = asked;
+      }
+      if (!there || state.press !== p || !filterOn()) return;
+      p.log.buttons = visibleButtons().slice(0, 25);
+      if (tries >= 3) {
+        hud.flash(`Pressed Next ${tries} times, but they are still there. Is it the right button? Popup → "Show".`, 'warn', 6000);
+        if (by !== 'you') siteNeedsYou('Next has no effect', 'Next has no effect: have a look');
+        return;
+      }
+      again(buttonSays(p.el));
+    });
+  }
+
+  // ---------- decisions ----------
+  /** Is the stranger's audio being analysed (or do they have none)? Otherwise silence proves nothing. */
+  function canHear() {
+    const vs = voice.status();
+    return vs === 'ok' || vs === 'no-audio';
+  }
+
+  function newPartner(key) {
+    // someone joining or leaving a group chat: still the same chat, not a new stranger
+    const before = String(state.partnerKey || '').split('+');
+    const ids = key.split('+');
+    const stillHere = ids.some((id) => state.first.includes(id));
+    // another video beside theirs for only a moment, and now nobody from the start of this chat is left:
+    // that was the switch to the next stranger, not somebody leaving a group
+    const aSwitch = !stillHere && groups.since != null && performance.now() - groups.since < settings.groupConfirmMs;
+    const sameChat = !state.skippedKey && !!state.partnerKey && ids.some((id) => before.includes(id)) && !aSwitch;
+    // you kept her, or she was confirmed, and somebody else's video came or went: that stays so
+    const lock = sameChat && judge.locked && stillHere ? { by: judge.femaleBy, kept: judge.keptByUser } : null;
+    if (!sameChat) state.first = ids;
+    // the previous stranger left by themselves (or you pressed Next): a light still on from the
+    // skip before that must not look like the filter skipped them too
+    if (!state.skippedKey) {
+      hud.clearMark();
+      if (state.partnerKey && !state.unwatched && !sameChat) chatEnded(null);
+    }
+    if (!sameChat) {
+      alarm.stop('gone');
+      state.alerted = false;
+      state.askedYou = false;
+    }
+    if (!sameChat) state.leaving = state.partnerKey || '';
+    state.nobodySince = null;
+    state.unwatched = false;
+    state.splitSeen = 0;
+    state.noPicture = false;
+    state.again = false;
+    state.partnerKey = key;
+    state.partnerSince = performance.now();
+    if (!sameChat) state.lookFrom = state.partnerSince + FIRST_LOOK_MS;
+    state.lastVoiceAt = -Infinity;
+    state.skippedKey = null;
+    judge.reset();
+    estimator.reset();
+    if (lock) judge.restoreLock(lock);
+    if (carried && carried.key === key && carried.lock) {
+      judge.restoreLock(carried.lock);
+      state.alerted = true;
+    }
+    carried = null;
+    state.lastResult = null;
+    state.lastBody = null;
+    lastBodyAt = -Infinity;
+    hud.clearBoxes();
+    if (sameChat) encounters.rename(key);
+    else count(encounters.start(key));
+    countLog.push(`${sameChat ? 'joined/left' : 'new'}:${String(key).slice(-6)}`);
+    // a new stranger arrived: end the post-skip cooldown almost immediately
+    state.cooldownUntil = Math.min(state.cooldownUntil, performance.now() + 250);
+    log('new partner', key);
+  }
+
+  function handleDecision(d) {
+    if (!d) return;
+    if (d.action === 'keep') {
+      count(encounters.classify('female'));
+      const msg =
+        d.reason === 'user'
+          ? 'Kept: this person won\'t be skipped automatically'
+          : d.reason === 'female-voice'
+            ? `Female voice (${Math.round(d.f0)} Hz): staying`
+            : 'Female: staying';
+      hud.flash(msg, 'keep', d.reason === 'user' ? 2500 : 2000);
+      if (d.reason !== 'user') callYou(d.reason);
+      log('keep', d.reason);
+      return;
+    }
+    if (d.action === 'skip') {
+      // a man in a group chat: a group chat (he is often recognised before the group rule's time is up)
+      if (/^male-/.test(d.reason) && groupOnScreen()) Object.assign(d, { reason: 'group', people: Math.max(2, state.remotes.length) + 1 });
+      // counted even if the click fails; an idle skip stays "unclear"
+      if (d.reason !== 'idle') count(encounters.classify(d.reason === 'group' || d.reason === 'not-alone' ? 'group' : 'male'));
+      doSkip(d);
+    }
+  }
+
+  const MIN_SKIP_GAP_MS = 600; // give the site a moment between two Next clicks
+  function doSkip(d, key = state.partnerKey) {
+    const now = performance.now();
+    const wait = state.lastSkipAt + MIN_SKIP_GAP_MS - now;
+    if (wait > 0) {
+      // Too soon after the previous click: retry shortly, but only if it's still the same stranger
+      // and the decision still stands.
+      setTimeout(() => {
+        if (alive() && state.partnerKey === key && judge.decided === d && filterOn()) doSkip(d, key);
+      }, wait + 20);
+      return;
+    }
+    if (justLeft(key)) {
+      // They left by themselves (or you pressed Next) while they were being looked at: pressing now
+      // would skip whoever comes next. (1 of 250 strangers in the soak test.)
+      log('gone before the press');
+      judge.decided = null; // (if they are back after all, they are judged as before)
+      return;
+    }
+    state.lastSkipAt = now;
+    const r = skipper.skip(settings);
+    const why =
+      d.reason === 'group'
+        ? `group chat (${d.people} people)`
+        : d.reason === 'not-alone'
+          ? `not alone (${d.people} people in their video)`
+        : d.reason === 'idle'
+          ? `no face and silent for ${d.seconds} s`
+          : d.reason === 'male-voice'
+            ? `male voice (${Math.round(d.f0)} Hz)`
+            : d.reason === 'male-body'
+              ? `face hidden, hair/body looks male (${pct(d.confidence)})`
+              : `male face (${pct(d.confidence)})`;
+    log('skip', JSON.stringify({ reason: d.reason, confidence: d.confidence, f0: d.f0, people: d.people }), r.how);
+    if (r.ok) {
+      if (!alarm.forSite) alarm.stop('gone');
+      pressed(r, 'filter');
+      if (!state.again) addStat({ group: 'skippedGroup', 'not-alone': 'skippedGroup', idle: 'skippedIdle', 'male-voice': 'skippedVoice', 'male-body': 'skippedBody' }[d.reason] || 'skippedFace');
+      hud.flash(`Skipped: ${why}`, 'skip');
+      // only here, never for a manual skip: lit up = the filter did it; not lit = you or they did
+      hud.markPress(r.el, r.rect, `Auto-skipped: ${why}`);
+      if (!state.again) chatEnded('filter', why);
+      state.skippedKey = state.partnerKey;
+    } else {
+      hud.flash(`Wanted to skip (${why}) but no Next button found. Open the extension popup → "Teach Next button".`, 'warn', 5000);
+      siteNeedsYou('no Next button', "Can't find the Next button: have a look");
+    }
+    state.phase = 'cooldown';
+    state.cooldownUntil = now + settings.postSkipCooldownMs;
+    groups.reset();
+    state.splitSeen = 0;
+    judge.reset();
+    estimator.reset();
+    state.lastResult = null;
+    hud.clearBoxes();
+    render();
+  }
+
+  /** Keep button / Alt+Shift+K: never auto-skip the current stranger. */
+  function manualKeep() {
+    // only while the current stranger is still there (not in the gap between two strangers)
+    if (!state.partnerKey || !state.remotes.length || state.remotes.some((r) => r.track.readyState !== 'live')) {
+      hud.flash('Nobody to keep right now', 'info', 1500);
+      return { ok: false };
+    }
+    const d = judge.keepByUser();
+    if (d) handleDecision(d);
+    else hud.flash('Too late: already skipping', 'warn', 1500);
+    render();
+    return { ok: !!d };
+  }
+
+  /** For the diagnostics: how long after the press they were gone, and the next person was there. */
+  function notePressTime(what) {
+    const p = state.press;
+    if (p && p.log && p.log[what] == null && performance.now() - p.at < 30000) p.log[what] = Math.round(performance.now() - p.at);
+  }
+  /** @param why set when you asked for it by voice (then the Next button lights up, as an answer) */
+  function manualSkip(why) {
+    hud.clearMark(); // this one is yours, not the filter's
+    const r = skipper.skip(settings);
+    if (r.ok && why) hud.markPress(r.el, r.rect, `Skipped: ${why}`);
+    hud.flash(r.ok ? (why ? `Skipped: ${why}` : `Skipped manually (${r.how})`) : 'No Next button found. Use "Teach Next button" in the popup.', r.ok ? 'info' : 'warn');
+    if (r.ok) {
+      state.pause = null; // it was for this person
+      hud.hideNote();
+      alarm.stop('you');
+      pressed(r, why ? 'word' : 'you');
+      if (state.partnerKey && !state.skippedKey) chatEnded('you', why ? 'skip word' : '');
+      state.skippedKey = state.partnerKey;
+      state.lastSkipAt = performance.now();
+      state.cooldownUntil = state.lastSkipAt + settings.postSkipCooldownMs;
+      groups.reset();
+      state.splitSeen = 0;
+      judge.reset();
+      estimator.reset();
+      state.lastResult = null;
+      hud.clearBoxes();
+    }
+    return { ok: r.ok, how: r.how }; // sent to the popup: no page elements
+  }
+
+  // ---------- face loop ----------
+  // A video that has stalled (poor connection; often just after the start) shows the same picture again
+  // and again. The rules count checks ("2 of 3 say male") and take each for a new look at the person:
+  // an unchanged picture counts again only after STILL_MS.
+  const STILL_MS = 1000;
+  const lastPicture = {}; // what was checked last, per kind of check: { key, sig, at }
+  function samePictureAgain(check, video, key, stillMs = STILL_MS) {
+    const sig = media.signature(video);
+    const last = lastPicture[check];
+    const now = performance.now();
+    if (sig && last && last.key === key && now - last.at < stillMs && last.sig.every((v, i) => v === sig[i])) return true;
+    lastPicture[check] = sig && { key, sig, at: now };
+    return false;
+  }
+  // the first pictures of a new connection are poor: wait for a few, but not for long
+  const FIRST_LOOK_MS = 250;
+  const FIRST_LOOK_PICTURES = 4;
+  const FIRST_LOOK_LATEST_MS = 500; // (after that)
+  const NO_PICTURE_MS = 3000; // a video usually starts within a second or two
+  let errorsInARow = 0;
+  let modelLoads = 0;
+  let faceLoading = null;
+  let preloadFailed = false; // (then it's tried again, and reported, when somebody is there)
+  /** Loads the face models (once at a time), then the body model in the background. */
+  function loadFace() {
+    faceLoading ||= face
+      .load(settings.detector, settings.genderModel)
+      .then(() => {
+        // ("ready" once per copy of the extension: the E2E test counts it to catch double copies)
+        log(modelLoads++ ? 'face model reloaded, backend:' : 'face model ready, backend:', face.backend, '· gender model:', face.usingModel, '· detector:', face.detectorUsed);
+        setTimeout(() => !disposed && bodyModelReady(), 300);
+      })
+      .finally(() => (faceLoading = null));
+    return faceLoading;
+  }
+  /** Free all models (GPU memory) so they load again on the next frame. */
+  function resetModels(dropBody) {
+    state.lastBody = null;
+    try {
+      if (bodyNet) bodyNet.dispose();
+      face.dispose();
+    } catch (_) {
+      /* ignore */
+    }
+    if (dropBody) bodyDisabled = true;
+    else {
+      bodyAttempts = 0;
+      bodyRetryAt = 0;
+    }
+  }
+  async function faceTick() {
+    if (!alive()) return dispose();
+    let delay = settings.analysisIntervalMs;
+    let failed = false;
+    try {
+      if (!settings.enabled) {
+        spotter.want(null);
+        voice.detach();
+        hud.clearBoxes();
+        if (!state.unwatched) alarm.stop('gone'); // (once: the popup's Test button works while paused)
+        state.unwatched = true;
+        state.pause = null;
+        state.nobodySince = null;
+        delay = 500;
+        return;
+      }
+      const remotes = media.findRemoteVideos();
+      state.remotes = remotes;
+      noteLayout();
+      const key = remotes.map((r) => r.track.id).sort().join('+');
+      if (state.pause && key) checkPause(key);
+      if (!remotes.length) {
+        if (state.partnerKey) log('partner video gone');
+        if (state.partnerKey) notePressTime('goneMs');
+        if (state.partnerKey && !state.skippedKey) {
+          hud.clearMark(); // they left by themselves (or you pressed Next)
+          if (!state.unwatched) chatEnded(null);
+        }
+        state.unwatched = false;
+        if (state.partnerKey) {
+          alarm.stop('gone'); // (once: the Test button works with nobody there)
+          state.nobodySince = performance.now();
+        }
+        checkNobody();
+        count(encounters.end());
+        state.partnerKey = null;
+        groups.reset();
+        state.phase = 'waiting';
+        spotter.want(settings.wordEnabled === false ? null : false);
+        voice.detach();
+        hud.clearBoxes();
+        delay = media.state.localIds.size ? 150 : 600; // (somebody may come any moment)
+        // your camera is on: somebody is about to come. Be ready by then.
+        if (media.state.localIds.size && !modelLoads && !faceLoading && !preloadFailed) loadFace().catch((e) => ((preloadFailed = true), log('loading ahead failed:', String((e && e.message) || e))));
+        return;
+      }
+      hud.mount();
+      state.videoRect = remotes[0].video.getBoundingClientRect();
+      spotter.want(settings.wordEnabled === false ? null : true);
+
+      if (face.ready && face.gpuLost()) {
+        // laptop woke from sleep / graphics switched: all models are gone with the old context
+        console.warn('[GenderFilter] graphics context lost: reloading the models');
+        resetModels(false);
+      }
+      if (!face.matches(settings.detector, settings.genderModel)) {
+        state.phase = 'loading';
+        render();
+        while (!face.matches(settings.detector, settings.genderModel) && !disposed) await loadFace();
+      }
+
+      if (key !== state.partnerKey) {
+        if (state.partnerKey) notePressTime('goneMs');
+        notePressTime('nextMs');
+        newPartner(key);
+      }
+      if (state.pause) {
+        // nothing is looked at or listened to, except for your spoken words
+        voice.detach();
+        hud.clearBoxes();
+        state.phase = 'active';
+        delay = 300;
+        return;
+      }
+      voice.attach(settings.voiceEnabled ? remotes.map((r) => media.findRemoteAudioTrack(r)).filter(Boolean) : []);
+
+      // ---- group chat: 2+ strangers on screen ---- (also while the pictures of the new ones settle)
+      if (settings.skipGroups && remotes.length >= 2 && state.skippedKey !== key) {
+        const t = performance.now();
+        if (groups.since == null) log('group chat detected:', remotes.length, 'strangers');
+        // (nobody is hurried away from a confirmed woman, or right after you clicked something, like Next)
+        const slow = judge.locked || t - state.touchedAt < 3000;
+        const videos = remotes.map((r) => ({ id: r.track.id, frames: framesOf(r.video), leaving: slow || state.leaving.split('+').includes(r.track.id) }));
+        if (groups.look(videos, t, settings.groupConfirmMs) && !judge.decided && !judge.keptByUser) {
+          state.phase = 'active';
+          skipGroup(remotes.length + 1);
+          return;
+        }
+        if (groups.waiting(t) && !judge.locked && !judge.decided) {
+          state.phase = 'active';
+          delay = 100; // (their faces don't matter: this is decided in a moment)
+          return;
+        }
+      } else groups.reset();
+
+      if (performance.now() < state.cooldownUntil) {
+        state.phase = 'cooldown';
+        delay = 100;
+        return;
+      }
+      if (state.skippedKey === key) {
+        // The same video track after our skip. Same person and room: the press didn't work, try
+        // again (without counting them twice). Otherwise the site reuses the track for a new stranger.
+        state.skippedKey = null;
+        state.partnerSince = performance.now();
+        state.lastVoiceAt = -Infinity;
+        const was = state.press && state.press.sig;
+        const is = media.signature(remotes[0].video);
+        state.again = !!was && !!is && CRGA.sameScene(was, is) === true;
+        if (state.again) log('skipped, but still there');
+        else {
+          state.alerted = false;
+          count(encounters.end());
+          count(encounters.start(key));
+        }
+      }
+      state.phase = 'active';
+      checkUndecided();
+      const early = performance.now() - state.lookFrom;
+      if (!judge.locked && (early < 0 || (early < FIRST_LOOK_LATEST_MS && framesOf(remotes[0].video) < FIRST_LOOK_PICTURES))) {
+        delay = 80;
+        return;
+      }
+
+      // ---- protected (confirmed female, or you pressed Keep): nothing left to decide ----
+      // No boxes over her face, and no face analysis (saves GPU / battery). Group chats and a
+      // new stranger are still noticed above.
+      if (judge.locked) {
+        hud.clearBoxes();
+        delay = 400;
+        // somebody joined later, in the same video? (a friend next to her, or a second video put
+        // into hers; the faces are looked at about twice a second, while you talk to her)
+        const video = remotes[0].video;
+        const split = settings.skipGroups && remotes.length === 1 && media.splitScreen(video);
+        if (!judge.keptByUser && remotes.length === 1 && (split || settings.onlyAlone !== false) && video.videoWidth) {
+          delay = 500;
+          face.tiebreak = null; // (her gender is settled: only how many people there are matters now)
+          const res = await face.analyze(video);
+          if (state.partnerKey !== key || !filterOn() || !alive() || judge.decided) return;
+          state.splitSeen = split && res && twoInOne(video, res) ? state.splitSeen + 1 : 0;
+          if (state.splitSeen >= SPLIT_FRAMES) return skipGroup(3);
+          if (res && !res.dark) handleDecision(judge.addFaceFrame(res.faces, performance.now(), peopleIn([{ res }])));
+          if (judge.decided) return;
+        } else state.splitSeen = 0;
+        // (called over a little later: while a second person was on screen it looked like a group)
+        if (state.alerted !== true && !judge.keptByUser && !judge.decided) callYou(judge.femaleBy === 'voice' ? 'female-voice' : 'female-face');
+        return;
+      }
+
+      // ---- faces: analyse every stranger's video (up to 3) ----
+      const analysed = [];
+      // unsure faces get a second opinion from CLIP (head + shoulders), once it's loaded. Not while
+      // several people are in the video: they are skipped whoever they are (onlyAlone), and with
+      // 3-5 faces the second looks made each check up to twice as slow.
+      const crowd = settings.onlyAlone !== false && !judge.keptByUser && judge.people.length > 0 && judge.people[judge.people.length - 1] >= 2;
+      face.tiebreak = settings.faceTiebreak !== false && bodyModelReady() && !crowd ? bodyNet : null;
+      // (with nobody's face in it, a still picture is a dark or empty room: nothing to wait for)
+      if (remotes.length === 1 && remotes[0].video.videoWidth && samePictureAgain('face', remotes[0].video, key) && state.lastResult && state.lastResult.faces.length) {
+        delay = 70;
+        return;
+      }
+      // (not the one before them, who is still on the way out: his face would get her skipped)
+      const gone = (r) => remotes.length > 1 && (state.leaving.split('+').includes(r.track.id) || groups.still(r.track.id, performance.now()));
+      const here = remotes.filter((r) => !gone(r));
+      for (const r of (here.length ? here : remotes).slice(0, 3)) {
+        if (r.video.readyState < 2 || !r.video.videoWidth) continue;
+        const res = await face.analyze(r.video);
+        if (res) analysed.push({ video: r.video, res });
+      }
+      if (!analysed.length) {
+        delay = 150;
+        // Connected, but no picture arrives: the same as a dark camera. Listen to them, and nobody
+        // there if they say nothing either.
+        const t = performance.now();
+        if (remotes.some((r) => r.video.videoWidth) || t - state.partnerSince < NO_PICTURE_MS) return;
+        delay = 400;
+        state.noPicture = true;
+        state.lastResult = { dark: true, none: true, lowLight: false, brightness: null, faces: [], ms: 0 };
+        judge.addFaceFrame([], t, 0);
+        handleDecision(judge.checkIdle(t, state.partnerSince, state.lastVoiceAt, canHear()));
+        return;
+      }
+      if (state.noPicture) {
+        state.noPicture = false;
+        judge.firstFrameAt = performance.now(); // (the time without a picture doesn't count against them)
+      }
+      if (state.partnerKey !== key || performance.now() < state.cooldownUntil || !filterOn() || !alive()) return;
+      const merged = {
+        dark: analysed.every((a) => a.res.dark),
+        lowLight: analysed.some((a) => a.res.lowLight),
+        brightness: analysed[0].res.brightness,
+        faces: analysed.flatMap((a) => a.res.faces),
+        ms: analysed.reduce((s, a) => s + a.res.ms, 0),
+      };
+      state.lastResult = merged;
+      encounters.markSeen();
+      if (debug) {
+        const f = merged.faces.map(
+          (x) => `${x.gender[0]}${Math.round(x.prob * 100)}${x.pClip != null ? ` (face ${Math.round(x.pNet * 100)}%m, clip ${Math.round(x.pClip * 100)}%m)` : ''} s${Math.round(x.score * 100)} ${Math.round(x.width)}px`,
+        );
+        log('frame', merged.dark ? 'dark' : f.join(' | ') || 'no face', `${Math.round(merged.ms)}ms`, `${analysed.length} video(s)`, `light ${merged.brightness}${merged.lowLight ? ' (boosted)' : ''}`);
+      }
+      // two strangers in one video (side by side, or one above the other)
+      state.splitSeen = settings.skipGroups && remotes.length === 1 && analysed.length === 1 && twoInOne(analysed[0].video, analysed[0].res) ? state.splitSeen + 1 : 0;
+      if (state.splitSeen >= SPLIT_FRAMES && !judge.decided) {
+        skipGroup(3);
+        return;
+      }
+      const t = performance.now();
+      const people = peopleIn(analysed);
+      const d = judge.addFaceFrame(merged.faces, t, people);
+      // two people together: the next looks come sooner (as many as before are needed)
+      if (state.splitSeen > 0 || (settings.onlyAlone !== false && people >= 2)) delay = Math.min(delay, TOGETHER_INTERVAL_MS);
+      if (settings.showBoxes) hud.drawBoxes(analysed, buildView().rule);
+      else hud.clearBoxes();
+      handleDecision(d);
+      if (!d && merged.faces.length && judge.maybeFemale) callYou('maybe');
+      // no face visible: does the body / clothing look male? (CLIP, a few times a second)
+      if (!d && !judge.decided && !judge.locked && !judge.faceDecides(t) && !merged.dark) {
+        const p = await bodyCheck(analysed[0].video);
+        if (p && state.partnerKey === key && !judge.decided && filterOn() && alive()) handleDecision(judge.addBodyFrame(p, performance.now()));
+      }
+      // nothing on camera and nothing heard for 5 s (12 s once they have talked) => skip
+      if (!d && !judge.decided && filterOn()) handleDecision(judge.checkIdle(performance.now(), state.partnerSince, state.lastVoiceAt, canHear()));
+      // camera dark: no need to burn CPU at full rate
+      if (merged.dark) delay = Math.max(delay, 400);
+    } catch (e) {
+      if (disposed) return; // (an update threw the models away in the middle of this check)
+      console.warn('[GenderFilter]', e);
+      failed = true;
+      errorsInARow++;
+      if (errorsInARow >= 8 && face.ready) {
+        // The GPU keeps failing (e.g. WebGL context lost, out of memory): free the big body model
+        // and reload the face models from scratch.
+        console.warn('[GenderFilter] repeated errors: reloading the models');
+        errorsInARow = 0;
+        resetModels(true);
+      }
+      if (!face.ready) {
+        // the model failed to load: show it in the panel and retry later
+        state.phase = 'error';
+        state.error = (e && e.message) || String(e);
+        delay = 5000;
+      } else {
+        delay = 1000; // a single bad frame: just try again
+      }
+    } finally {
+      if (!failed) errorsInARow = 0; // only failures IN A ROW count
+      if (!disposed) {
+        render();
+        tickTimer = setTimeout(nextTick, delay);
+      }
+    }
+  }
+  let tickTimer = null; // (null while a check is going on)
+  const nextTick = () => {
+    tickTimer = null;
+    faceTick();
+  };
+  /** Somebody's video has just arrived: don't wait for the next check (up to 0.5 s after a confirmed woman). */
+  media.state.onRemote = () => {
+    if (tickTimer == null || disposed || state.phase === 'error') return;
+    clearTimeout(tickTimer);
+    tickTimer = setTimeout(nextTick, 40);
+  };
+
+  // ---------- body check (CLIP image model, only while no face is visible) ----------
+  const BODY_INTERVAL_MS = 500;
+  let lastBodyAt = -Infinity;
+  let bodyRetryAt = 0;
+  let bodyAttempts = 0;
+  let bodyDisabled = false; // dropped after repeated GPU trouble (frees ~350 MB)
+  /** Loads the body model in the background (the first time it's wanted); null until ready. */
+  function bodyModelReady() {
+    if (!bodyNet || (settings.bodyCheck === false && settings.faceTiebreak === false) || bodyDisabled || !bodyNet.usable()) return false;
+    if (bodyNet.ready) return true;
+    if (performance.now() >= bodyRetryAt && bodyAttempts < 2) {
+      bodyAttempts++;
+      bodyRetryAt = performance.now() + 60000; // a second try a minute later, then give up
+      bodyNet.load().then(
+        () => log('body model ready'),
+        (e) => console.warn('[GenderFilter] body model failed to load', e),
+      );
+    }
+    return false;
+  }
+  async function bodyCheck(video) {
+    if (settings.bodyCheck === false || !bodyModelReady()) return null;
+    const now = performance.now();
+    // on a slow computer, check less often (the face detector still gets ~1/3 of the time)
+    const every = Math.max(BODY_INTERVAL_MS, 1.5 * ((state.lastBody && state.lastBody.ms) || 0));
+    if (now - lastBodyAt < every) return null;
+    if (samePictureAgain('body', video, state.partnerKey, 2 * STILL_MS)) return null;
+    lastBodyAt = now;
+    const p = await bodyNet.classify(video);
+    state.lastBody = { ...p, at: performance.now() };
+    if (debug) log('body', `man ${pct(p.man)} woman ${pct(p.woman)} nobody ${pct(p.none)} ${p.ms}ms`);
+    return p;
+  }
+
+  // ---------- voice loop (only while no face is visible) ----------
+  let lastVoiceTick = performance.now();
+  let aliveCheck = 0;
+  const voiceTimer = setInterval(() => {
+    if (++aliveCheck % 25 === 0 && !alive()) return dispose();
+    const now = performance.now();
+    const dt = Math.min(0.1, (now - lastVoiceTick) / 1000);
+    lastVoiceTick = now;
+    if (alarm.active) {
+      const f = voice.read();
+      if (f && CRGA.pitch.voiced(f.samples, f.sampleRate)) theyTalkedAt = now;
+    }
+    if (!filterOn() || !settings.voiceEnabled || !state.partnerKey || state.phase !== 'active') return ear.want(null);
+    const listen = judge.shouldListenToVoice(now);
+    ear.want(listen ? voice.track : null);
+    // before the first looks at them: collect what they say already (it only counts if there is no face)
+    const soon = judge.framesAnalyzed < 2 && !judge.faceVisible(now) && !judge.locked && !judge.decided;
+    if (!listen && !soon) {
+      if (estimator.heardSome) estimator.resetUtterance(); // only voice heard while no face counts
+      return;
+    }
+    const frame = voice.read();
+    if (!frame) return;
+    const talkBefore = estimator.talkSeconds;
+    const verdict = estimator.push(frame.samples, frame.sampleRate, dt);
+    if (estimator.pitched) theyTalkedAt = now;
+    if (estimator.maybeFemale) judge.maybeFemaleVoice = true;
+    // they are talking: not idle
+    state.lastVoiceAt = CRGA.talkedAt(state.lastVoiceAt, now, estimator.talkSeconds > talkBefore, { working: ear.working(), since: ear.since, heardAt: ear.heardAt }, state.partnerSince);
+    // your turn: they are listening, not gone (heard only while the microphone is open for your
+    // spoken words; not their own voice coming out of your loudspeakers)
+    const you = spotter.youTalkedAt;
+    if (state.lastVoiceAt > -Infinity && you > state.lastVoiceAt && you - theyTalkedAt > ECHO_MS) state.lastVoiceAt = you;
+    if (verdict) {
+      const again = !!judge.voiceHeld;
+      const d = judge.addVoiceVerdict(verdict, now);
+      if (d || !again) log('voice verdict', verdict, judge.voiceHeld && !d ? 'not counted: looks female' : '');
+      handleDecision(d);
+    }
+  }, 40);
+
+  // ---------- auto-update (developer builds) ----------
+  // When new code lands in the extension folder (e.g. `git pull` on the Mac), build.json on disk
+  // no longer matches the build this script was loaded from: ask the background to reload the
+  // extension. The background then re-injects the new version into this tab (no page reload).
+  let updateTimer = null;
+  if (isTop && BUILD) {
+    let asked = false;
+    let seen = null; // the new build, seen for the first time
+    updateTimer = setInterval(async () => {
+      if (!alive()) return dispose();
+      try {
+        const r = await fetch(chrome.runtime.getURL('build.json'), { cache: 'no-store' });
+        const j = await r.json();
+        if (j.build && j.build !== BUILD && !asked) {
+          // git writes one file after the other, and build.json among the first: the others need a moment
+          if (seen !== j.build) return void (seen = j.build);
+          asked = true;
+          log(`new version on disk (${j.build}), updating`);
+          hud.flash('Updating extension…', 'info', 3000);
+          chrome.runtime.sendMessage({ type: 'crga-update', build: j.build, core: j.core });
+        }
+      } catch (_) {
+        /* no build.json (release build): nothing to do */
+      }
+    }, 3000);
+  }
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    window.__crgaCarry = { at: Date.now(), key: state.partnerKey, pause: state.pause, lock: judge.locked && !judge.decided ? { by: judge.femaleBy, kept: judge.keptByUser } : null };
+    window.removeEventListener('pointerdown', onYourInput, true);
+    window.removeEventListener('keydown', onYourInput, true);
+    clearTimeout(tickTimer);
+    media.state.onRemote = null;
+    clearInterval(voiceTimer);
+    clearInterval(updateTimer);
+    clearTimeout(statsTimer);
+    clearTimeout(chatsTimer);
+    if (chatsTimer) saveChats();
+    flushStats(); // counts not yet saved (a newer copy takes over: it reads them from storage)
+    voice.detach();
+    voice.close();
+    ear.dispose();
+    spotter.dispose();
+    alarm.dispose();
+    try {
+      if (bodyNet) bodyNet.dispose(); // also cancels a body-model load still in flight
+    } catch (_) {
+      /* ignore */
+    }
+    face.dispose();
+    hud.destroy();
+    if (window.__crgaDispose === stopThis) window.__crgaDispose = null;
+    console.debug('[GenderFilter] old version stopped');
+  }
+  cleanup = dispose;
+
+  // ---------- settings / storage sync ----------
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (disposed) return;
+    if (area === 'sync' && changes.settings) {
+      const prevEnabled = settings.enabled;
+      const offAt = settings.offAt;
+      settings = CRGA.migrateSettings(changes.settings.newValue);
+      // Switched off, but not in the popup: that was the keyboard shortcut (the background only
+      // knows on / off). It means the same as the panel's Pause / Resume button.
+      const shortcut = prevEnabled && !settings.enabled && settings.offAt === offAt;
+      if (shortcut) {
+        settings.enabled = true;
+        if (isTop) CRGA.saveSettings({ enabled: true });
+      }
+      judge.configure(settings);
+      estimator.configure(settings);
+      hud.setVisible(settings.showHud);
+      if (!settings.showBoxes) hud.clearBoxes();
+      if (prevEnabled !== settings.enabled) {
+        hud.flash(settings.enabled ? 'Filter ON' : 'Filter off until you turn it on again', 'info', 1500);
+        judge.reset();
+        estimator.reset();
+        state.partnerSince = performance.now();
+      }
+      if (shortcut) togglePause();
+      render();
+    }
+    if (area === 'local' && changes.stats) {
+      // another tab or the popup changed the totals; keep our not-yet-saved counts on top
+      const next = CRGA.migrateStats(changes.stats.newValue);
+      for (const [k, d] of Object.entries(pending)) next[k] = Math.max(0, (next[k] || 0) + d);
+      stats = next;
+      render();
+    }
+    for (const [id, w] of Object.entries(spotter.WORDS)) {
+      if (area !== 'local' || !changes[w.key]) continue;
+      spotter.changed(id, changes[w.key].newValue);
+      render();
+    }
+    if (area === 'local' && changes.nextButtons) {
+      skipper.reload();
+      skipper.cancelTeach();
+    }
+  });
+
+  // ---------- messages from the popup ----------
+  // The different ways the page has looked so far (which videos, how big; no pictures), for "Copy
+  // diagnostics": what does a group chat look like on the real site?
+  const layouts = new Map();
+  let layoutNow = null;
+  let lastLayoutAt = -Infinity;
+  function noteLayout() {
+    const now = performance.now();
+    if (now - lastLayoutAt < 400) return;
+    const ms = Math.min(2000, now - lastLayoutAt);
+    lastLayoutAt = now;
+    const key = media.layout().join(' + ') || 'no video';
+    let l = layouts.get(key);
+    if (!l) {
+      if (layouts.size >= 25) layouts.delete([...layouts.entries()].sort((a, b) => a[1].seconds - b[1].seconds)[0][0]);
+      layouts.set(key, (l = { times: 0, seconds: 0, strangers: 0, faces: 0 }));
+    }
+    if (layoutNow !== key) l.times++;
+    layoutNow = key;
+    l.seconds += ms / 1000;
+    l.strangers = Math.max(l.strangers, state.remotes.length);
+    l.faces = Math.max(l.faces, state.lastResult ? judge.usableFaces(state.lastResult.faces).length : 0);
+  }
+  function visibleButtons() {
+    return Array.from(document.querySelectorAll('button, [role="button"], a'))
+      .filter((el) => !el.closest('[data-crga-ui]') && el.getBoundingClientRect().width > 0)
+      .map((el) => (el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || `<${el.tagName.toLowerCase()} class="${(el.getAttribute('class') || '').slice(0, 40)}">`).trim().replace(/\s+/g, ' ').slice(0, 40))
+      .slice(0, 40);
+  }
+  const ago = (at) => {
+    const s = Math.round((Date.now() - at) / 1000);
+    return s < 120 ? `${s} s` : s < 7200 ? `${Math.round(s / 60)} min` : `${Math.round(s / 3600)} h`;
+  };
+  function diagnostics() {
+    const btn = skipper.find();
+    const buttons = visibleButtons();
+    return {
+      version: chrome.runtime.getManifest().version,
+      build: BUILD || null,
+      page: location.host + location.pathname,
+      frame: isTop ? 'top' : 'sub',
+      browser: navigator.userAgent,
+      phase: state.phase,
+      backend: face.backend,
+      genderModel: face.usingModel,
+      detector: face.detectorUsed || face.detector,
+      inferenceMs: Math.round(face.lastMs || 0),
+      ...(() => {
+        try {
+          const m = face.memory();
+          return { tfTensors: m.numTensors, tfMB: Math.round(m.numBytes / 1e6) };
+        } catch (_) {
+          return { tfTensors: null, tfMB: null };
+        }
+      })(),
+      bodyModel: !bodyNet
+        ? 'missing'
+        : bodyNet.ready
+          ? 'ready'
+          : bodyDisabled
+            ? 'turned off after graphics errors'
+            : !bodyNet.usable()
+              ? 'off (no GPU / WebGL)'
+              : bodyNet.error
+                ? `error: ${bodyNet.error.message || bodyNet.error}`
+                : 'not loaded',
+      faceDoubleCheckMs: bodyNet && bodyNet.faceMs ? Math.round(bodyNet.faceMs) : null,
+      lastBody: state.lastBody ? { man: pct(state.lastBody.man), woman: pct(state.lastBody.woman), nobody: pct(state.lastBody.none), ms: state.lastBody.ms } : null,
+      paused: state.pause ? (state.pause.key ? 'for this person' : 'for the next person') : null,
+      words: {
+        // (nearestMiss: the closest sound so far that did not count)
+        ...Object.fromEntries(Object.entries(spotter.words).map(([id, w]) => [id, { state: spotter.status(id), ...(w && { threshold: w.threshold, nearestMiss: w.nearestMiss, heard: w.heard, heardAfterMs: w.afterMs }) }])),
+        almost: spotter.almost(), // (a repeated entry here: your word is said, but not recognised)
+        ms: Math.round(spotter.ms),
+        error: [spotter.error, spotter.micError].filter(Boolean).map((e) => e.message || String(e)).join('; ') || null,
+      },
+      ear: { working: ear.working(), heardSecondsAgo: ear.heardAt > 0 ? Math.round((performance.now() - ear.heardAt) / 1000) : null, ms: Math.round(ear.ms), error: ear.error ? ear.error.message || String(ear.error) : null },
+      strangerVideos: state.remotes.length,
+      countLog: countLog.slice(-60),
+      endedBy: { ...ends, last: endLog.slice(-15) },
+      alert: { on: alarm.active, sound: alarm.audio },
+      pressLog: pressLog.slice(-10),
+      recentChats: recentChats.slice(-40).map(({ at, ...c }) => ({ ago: ago(at), ...c })),
+      layouts: [...layouts.entries()].map(([page, l]) => ({ page, times: l.times, seconds: Math.round(l.seconds), strangersFound: l.strangers, mostFaces: l.faces })),
+      webrtcTracksSeen: media.state.remoteIds.size,
+      cameraTracksSeen: media.state.localIds.size,
+      mediaElements: media.describe(),
+      lastFaces: state.lastResult ? state.lastResult.faces.map((f) => `${f.gender} ${Math.round(f.prob * 100)}% det${Math.round(f.score * 100)} ${Math.round(f.width)}px${f.lowLight ? ' lowlight' : ''}${f.pClip != null ? ` (face model ${Math.round(f.pNet * 100)}% male, CLIP ${Math.round(f.pClip * 100)}% male)` : ''}`) : [],
+      lastBrightness: state.lastResult ? state.lastResult.brightness : null,
+      nextButton: btn ? { text: (btn.innerText || '').trim().slice(0, 30), tag: btn.tagName.toLowerCase() } : null,
+      taughtNextButton: skipper.taught,
+      visibleButtons: buttons,
+      settings,
+    };
+  }
+
+  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (disposed || !msg || typeof msg.type !== 'string' || !msg.type.startsWith('crga-')) return false;
+    const hasVideo = state.remotes.length > 0;
+    if (!isTop && !hasVideo && msg.type !== 'crga-teach') return false; // let the frame with the video answer
+
+    if (msg.type === 'crga-status') {
+      const btn = skipper.find();
+      sendResponse({
+        hasVideo,
+        phase: state.phase,
+        backend: face.backend,
+        build: BUILD || null,
+        inferenceMs: Math.round(face.lastMs || 0),
+        nextButtonFound: !!btn,
+        nextButtonText: btn ? (btn.innerText || btn.getAttribute('aria-label') || btn.tagName).trim().slice(0, 30) : null,
+        taught: skipper.taught,
+        paused: !!state.pause,
+      });
+      return false;
+    }
+    if (msg.type === 'crga-teach-word') {
+      if (!isTop) return false;
+      if (!spotter.teaching) teachWord(msg.word === 'pause' ? 'pause' : 'skip');
+      sendResponse({ started: true });
+      return false;
+    }
+    if (msg.type === 'crga-test-alert') {
+      if (!isTop) return false;
+      alarm.start({ text: 'Woman on screen (test)', sound: settings.alertSound, flash: settings.alertFlash, atLeast: 3000 });
+      listenForYou();
+      setTimeout(() => sendResponse({ audio: alarm.audio }), 500); // 'suspended': the page was never clicked
+      return true;
+    }
+    if (msg.type === 'crga-debug-lose-context') {
+      // test hook: what happens when the laptop sleeps / the GPU resets
+      let ok = false;
+      try {
+        ok = face.debugLoseContext();
+      } catch (_) {
+        /* not on WebGL */
+      }
+      sendResponse({ ok });
+      return false;
+    }
+    if (msg.type === 'crga-debug-reset-models') {
+      // test hook: the same recovery as after repeated GPU errors (models reload on the next frame)
+      resetModels(false);
+      sendResponse({ ok: true });
+      return false;
+    }
+    if (msg.type === 'crga-diagnostics') {
+      sendResponse(diagnostics());
+      return false;
+    }
+    if (msg.type === 'crga-keep') {
+      if (!hasVideo) return false; // the frame showing the stranger answers
+      sendResponse(manualKeep());
+      return false;
+    }
+    if (msg.type === 'crga-skip-now') {
+      sendResponse(manualSkip());
+      return false;
+    }
+    if (msg.type === 'crga-highlight-next') {
+      const el = skipper.find();
+      if (el) {
+        const prev = el.style.outline;
+        el.style.outline = '3px solid #2563eb';
+        el.scrollIntoView({ block: 'nearest' });
+        setTimeout(() => (el.style.outline = prev), 2500);
+      }
+      hud.mount();
+      hud.flash(el ? 'This is the Next button I will press (blue outline).' : 'No Next button found. Use "Teach Next button".', el ? 'info' : 'warn', 3000);
+      sendResponse({ found: !!el });
+      return false;
+    }
+    if (msg.type === 'crga-forget-next') {
+      skipper.forget().then(() => sendResponse({ ok: true }));
+      return true;
+    }
+    if (msg.type === 'crga-teach') {
+      if (isTop) {
+        hud.mount();
+        hud.showBanner('Click the site\'s "Next" button now (Esc to cancel)');
+      }
+      skipper.teach().then((r) => {
+        hud.showBanner('');
+        if (r.ok) hud.flash(`Next button saved: "${r.text || r.selector}"`, 'keep', 3500);
+        else if (r.cancelled && isTop) hud.flash('Teaching cancelled', 'warn', 2000);
+      });
+      if (isTop) sendResponse({ started: true });
+      return false;
+    }
+    return false;
+  });
+
+  log('loaded', BUILD ? `build ${BUILD}` : '', 'in', isTop ? 'top frame' : 'sub-frame', location.href);
+  faceTick();
+})();

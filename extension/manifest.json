@@ -1,0 +1,107 @@
+{
+  "manifest_version": 3,
+  "name": "Chatroulette Gender Filter",
+  "short_name": "Gender Filter",
+  "version": "1.2.0",
+  "description": "Automatically skips male strangers on Chatroulette using on-device face and voice analysis. Nothing leaves your computer.",
+  "minimum_chrome_version": "111",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "Chatroulette Gender Filter",
+    "default_popup": "popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "permissions": [
+    "storage",
+    "scripting"
+  ],
+  "host_permissions": [
+    "*://chatroulette.com/*",
+    "*://*.chatroulette.com/*"
+  ],
+  "commands": {
+    "toggle-filter": {
+      "suggested_key": {
+        "default": "Alt+Shift+G",
+        "mac": "Alt+Shift+G"
+      },
+      "description": "Turn the gender filter on / off"
+    },
+    "keep-stranger": {
+      "suggested_key": {
+        "default": "Alt+Shift+K",
+        "mac": "Alt+Shift+K"
+      },
+      "description": "Keep the current stranger (never skip them automatically)"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://chatroulette.com/*",
+        "*://*.chatroulette.com/*"
+      ],
+      "js": [
+        "src/content/page-hook.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true,
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "*://chatroulette.com/*",
+        "*://*.chatroulette.com/*"
+      ],
+      "js": [
+        "lib/face-api.js",
+        "lib/ort.wasm.min.js",
+        "src/shared/settings.js",
+        "src/shared/build.js",
+        "src/shared/decision.js",
+        "src/shared/pitch.js",
+        "src/shared/encounters.js",
+        "src/shared/word.js",
+        "src/shared/pictures.js",
+        "src/content/media-finder.js",
+        "src/content/gl-compile.js",
+        "src/content/gender-net.js",
+        "src/content/yunet.js",
+        "src/content/body-net.js",
+        "src/content/face-analyzer.js",
+        "src/content/voice-analyzer.js",
+        "src/content/word-spotter.js",
+        "src/content/stranger-ear.js",
+        "src/content/skipper.js",
+        "src/content/hud.js",
+        "src/content/alert.js",
+        "src/content/main.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "models/*",
+        "build.json"
+      ],
+      "matches": [
+        "*://chatroulette.com/*",
+        "*://*.chatroulette.com/*"
+      ]
+    }
+  ]
+}

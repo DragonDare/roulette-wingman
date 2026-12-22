@@ -1,0 +1,104 @@
+Third-party models in this folder
+=================================
+
+yunet.json / yunet.bin
+  YuNet face detector (face_detection_yunet_2026may.onnx), OpenCV Zoo:
+  https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet
+  Converted to this format by training/export_yunet.py (weights unchanged).
+
+MIT License
+
+Copyright (c) 2020 Shiqi Yu <shiqi.yu@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+clip_body.json / clip_body.*.bin
+  Image encoder of CLIP ViT-B/32 (OpenAI): https://github.com/openai/CLIP
+  Weights quantised to int8 by training/export_clip.py; text embeddings of the prompts
+  listed in clip_body.json are pre-computed with CLIP's text encoder.
+
+MIT License
+
+Copyright (c) 2021 OpenAI
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+clip_face.json
+  Last step of the second opinion on faces: 512 numbers fitted by training/face_head.py on CLIP's
+  output for FairFace photos (Karkkainen & Joo, WACV 2021, CC BY 4.0). It contains no pictures.
+
+clip_hidden.json
+  Last step of the hair / body check: 3 x 512 numbers fitted by training/hidden_fit.py on CLIP's
+  output for FairFace photos (Karkkainen & Joo, WACV 2021, CC BY 4.0) and Myntra product photos
+  (Fashion Product Images dataset). It contains no pictures.
+
+kws_encoder.onnx / kws_feat.bin / kws_speech.bin (skip word; is the stranger talking)
+  Encoder of the keyword-spotting model sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01
+  (k2-fsa / Next-gen Kaldi): https://github.com/k2-fsa/sherpa-onnx
+  Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file
+  except in compliance with the License. You may obtain a copy of the License at
+      http://www.apache.org/licenses/LICENSE-2.0
+  Unless required by applicable law or agreed to in writing, software distributed under the
+  License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+  either express or implied.
+  The encoder is unchanged (file renamed). kws_speech.bin is the model's last layer (the "joiner",
+  rounded to 8 bits) with its decoder's output for an empty context. kws_feat.bin was made by training/skip_word from this
+  model's output on LibriSpeech (Panayotov et al., 2015, CC BY 4.0) and FLEURS Hindi (Conneau et
+  al., 2022, CC BY 4.0); it holds numbers computed from that speech, not the recordings.
+
+ort.wasm.min.js (in lib/) / ort-wasm-simd-threaded.mjs / ort-wasm-simd-threaded.wasm
+  ONNX Runtime Web 1.31.1: https://github.com/microsoft/onnxruntime
+
+MIT License
+
+Copyright (c) Microsoft Corporation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

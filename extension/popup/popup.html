@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Gender Filter</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header>
+      <img src="../icons/icon32.png" alt="" width="24" height="24" />
+      <div class="titles">
+        <h1>Gender Filter</h1>
+        <p id="pageStatus" class="muted">Checking tab…</p>
+      </div>
+      <label class="switch big" id="enabledLabel" title="Turn the filter on / off for good">
+        <input type="checkbox" id="enabled" />
+        <span></span>
+      </label>
+    </header>
+
+    <section class="stats">
+      <h2>Strangers encountered <span id="since" class="muted"></span></h2>
+      <div class="tiles">
+        <div class="m"><b id="sMales">0</b><span>♂ males</span></div>
+        <div class="f"><b id="sFemales">0</b><span>♀ females</span></div>
+        <div class="u" title="Left before a face or voice was detected"><b id="sUnclear">0</b><span>? unclear</span></div>
+        <div class="g" title="Group chats (3+ people)"><b id="sGroups">0</b><span>👥 groups</span></div>
+      </div>
+      <p class="hint" id="skipBreakdown"></p>
+      <button id="resetStats" class="link" title="Reset all counters to zero">reset</button>
+    </section>
+
+    <section>
+      <h2>Face rule</h2>
+      <p class="hint">Skips when a male face is on screen. Press <b>Keep</b> on the page panel (or <span class="kKeep"></span>) to protect someone from automatic skips.</p>
+      <div class="seg" id="strictness" role="radiogroup">
+        <button data-v="instant" title="Skip on the first confident male frame">Instant</button>
+        <button data-v="balanced" title="2 of the last 3 frames (~1 s)">Balanced</button>
+        <button data-v="careful" title="5 of the last 6 frames (~2 s)">Careful</button>
+      </div>
+      <label class="row">
+        <span>Male confidence needed</span>
+        <output id="maleThresholdOut"></output>
+      </label>
+      <input type="range" id="maleThreshold" min="0.55" max="0.95" step="0.05" />
+      <label class="row" title="On: once someone is confirmed female she is never skipped automatically, even if a man appears later (skip by hand). Off: keep watching and skip if a man appears.">
+        <span>Never auto-skip a confirmed female</span>
+        <label class="switch"><input type="checkbox" id="lockAfterFemale" /><span></span></label>
+      </label>
+      <label class="row" title="Nothing on camera (no face) and no voice for 5 seconds: skip. Someone who has talked gets 12 seconds of silence, and your own talking counts too.">
+        <span>Skip if no face &amp; silent for 5 s</span>
+        <label class="switch"><input type="checkbox" id="skipIdle" /><span></span></label>
+      </label>
+      <label class="row" title="No face visible, but what is visible (hair, body, clothing) clearly looks male for a couple of seconds: skip.">
+        <span>Skip men hiding their face (hair, body, clothing)</span>
+        <label class="switch"><input type="checkbox" id="bodyCheck" /><span></span></label>
+      </label>
+      <label class="row" title="A second model also looks at the hair, clothes and shoulders around the face, unless it is clearly male. Someone is only protected as female when both agree. Uses the same model as the body check (~350 MB of graphics memory).">
+        <span>Double-check faces (hair, clothes)</span>
+        <label class="switch"><input type="checkbox" id="faceTiebreak" /><span></span></label>
+      </label>
+      <label class="row" title="Two or more strangers on screen (a 3-person chat): skip, whatever their gender.">
+        <span>Skip group chats (3+ people)</span>
+        <label class="switch"><input type="checkbox" id="skipGroups" /><span></span></label>
+      </label>
+      <label class="row" title="Two or more people in the stranger's own video (friends together, also all women): skip. Only women on their own stay. Also when a friend joins later (after about 3 s). Keep (Alt+Shift+K) still keeps them.">
+        <span>Only people on their own (skip 2+ in one video)</span>
+        <label class="switch"><input type="checkbox" id="onlyAlone" /><span></span></label>
+      </label>
+    </section>
+
+    <section>
+      <div class="row">
+        <h2>Voice rule <span class="muted">(only when no face is visible)</span></h2>
+        <label class="switch"><input type="checkbox" id="voiceEnabled" /><span></span></label>
+      </div>
+      <p class="hint">First voice male → skip. Female → stay. No face and silent for 5 s (12 s once they have talked) → skip (if turned on above).</p>
+      <label class="row">
+        <span>Male / female pitch boundary</span>
+        <output id="voiceThresholdOut"></output>
+      </label>
+      <input type="range" id="voiceThresholdHz" min="145" max="185" step="5" />
+    </section>
+
+    <section>
+      <h2>Call me when a woman is on screen</h2>
+      <p class="hint">For when you are looking at another screen. Stops when you say anything (&ldquo;hey&rdquo;), move the mouse, or the woman leaves, or after 20 s. Not sure, but probably a woman: two soft chimes, and you decide.</p>
+      <label class="row" title="Up to three times (after 0, 4 and 10 seconds), a bit louder each time. Uses this computer's volume."><span>Chime</span><label class="switch"><input type="checkbox" id="alertSound" /><span></span></label></label>
+      <label class="row" title="The whole Chatroulette page pulses green, about once a second."><span>Flash the page green</span><label class="switch"><input type="checkbox" id="alertFlash" /><span></span></label></label>
+      <label class="row" title="Nobody has come for a minute although you didn't stop it, or Next has no effect: the page may be asking you something. Or the filter still can't decide about somebody after a minute. Amber, with two soft, lower chimes. Not after you pressed Stop or did anything else on the page."><span>Also when it can't go on alone (amber)</span><label class="switch"><input type="checkbox" id="alertSite" /><span></span></label></label>
+      <div class="buttons"><button id="testAlert" title="Shows and plays it now, on the Chatroulette page">Test alert</button></div>
+      <p class="hint" id="alertStatus" hidden></p>
+    </section>
+
+    <section>
+      <div class="row">
+        <h2>Spoken words <span class="muted">(hands free)</span></h2>
+        <label class="switch"><input type="checkbox" id="wordEnabled" /><span></span></label>
+      </div>
+      <p class="hint"><b>Skip word:</b> the person is skipped, whoever it is. <b>Pause word:</b> the filter leaves this person alone, and goes on again by itself with the next one. Pick two words you never say: two or more syllables, any language. It learns from your voice; nothing is sent anywhere.</p>
+      <p class="hint" id="wordStatus">–</p>
+      <div class="buttons">
+        <button id="teachWord" class="primary" title="You say the word three times. Best between two chats, in a quiet moment.">Teach skip word</button>
+        <button id="forgetWord" hidden>Forget</button>
+      </div>
+      <p class="hint" id="pauseWordStatus">–</p>
+      <div class="buttons">
+        <button id="teachPauseWord" class="primary" title="You say the word three times. Best between two chats, in a quiet moment.">Teach pause word</button>
+        <button id="forgetPauseWord" hidden>Forget</button>
+      </div>
+    </section>
+
+    <section>
+      <h2>Next button</h2>
+      <p id="nextStatus" class="hint">–</p>
+      <div class="buttons">
+        <button id="teach" class="primary" title="Then click the site's Next button once">Teach Next button</button>
+        <button id="highlight" title="Outline the button that will be pressed">Show</button>
+        <button id="skipNow" title="Press Next now">Test skip</button>
+      </div>
+      <button id="forget" class="link" hidden>forget taught button</button>
+      <label class="row">
+        <span>Also press key</span>
+        <select id="skipKey">
+          <option value="">none</option>
+          <option value="Escape">Esc</option>
+          <option value="ArrowRight">→ Right arrow</option>
+          <option value="F9">F9</option>
+          <option value="Enter">Enter</option>
+        </select>
+      </label>
+    </section>
+
+    <section>
+      <h2>Display &amp; performance</h2>
+      <label class="row"><span>On-page panel</span><label class="switch"><input type="checkbox" id="showHud" /><span></span></label></label>
+      <label class="row"><span>Face boxes on video</span><label class="switch"><input type="checkbox" id="showBoxes" /><span></span></label></label>
+      <label class="row" title="Tuned: trained for this extension, with extra weight on Indian faces, far-away faces and dim lighting. Original: face-api's stock model.">
+        <span>Gender model</span>
+        <select id="genderModel">
+          <option value="crga">Tuned (Indian faces)</option>
+          <option value="faceapi">Original</option>
+        </select>
+      </label>
+      <label class="row">
+        <span>Face detector</span>
+        <select id="detector">
+          <option value="yunet">Best (blurry, dark, small faces)</option>
+          <option value="ssd">Classic</option>
+          <option value="tiny">Fast (slow PCs)</option>
+        </select>
+      </label>
+    </section>
+
+    <section>
+      <h2>Troubleshooting</h2>
+      <p class="hint">If something doesn't work on the real site (e.g. a group chat isn't recognised), press this during the chat and paste the result to your developer. Contains no images or audio.</p>
+      <div class="buttons"><button id="copyDiag">Copy diagnostics</button></div>
+    </section>
+
+    <footer class="muted">All analysis runs on your computer: no video or audio is sent anywhere. <span id="keysInfo"></span> <span id="buildInfo"></span></footer>
+    <script src="../src/shared/settings.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>

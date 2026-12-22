@@ -1,0 +1,11 @@
+crga_gender.json / crga_gender.bin
+
+A MobileNetV2 face-gender classifier trained for this extension (training/train.py).
+
+- Training data: FairFace (Karkkainen & Joo, "FairFace: Face Attribute Dataset for Balanced
+  Race, Gender, and Age", WACV 2021), licensed CC BY 4.0.
+  https://github.com/joojs/fairface  (copy used: huggingface.co/datasets/HuggingFaceM4/FairFace)
+- Initial weights: torchvision MobileNet_V2 ImageNet weights (BSD-3-Clause).
+
+Changes: fine-tuned for binary gender with Indian faces sampled 3x, and synthetic distance,
+low-light, blur, noise, JPEG and occlusion augmentation.

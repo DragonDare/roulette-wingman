@@ -1,0 +1,1 @@
+{"source": "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01 (k2-fsa, Apache 2.0), encoder; kws_speech.bin: joiner with an empty context", "model": "kws_encoder.onnx", "chunk": 45, "shift": 32, "dim": 320, "features": 64, "speech": 19250}
