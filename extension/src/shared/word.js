@@ -7,8 +7,11 @@
  * This file is the arithmetic only, no browser needed (unit-tested from Node):
  *   Fbank        sound -> 80 mel bands, 100 x a second (the speech model's input)
  *   Projector    speech model output (320 numbers) -> 64 that matter, length 1
+ *   Common       how much one frame sounds like any speech at all
  *   WordMatcher  compares the features with the taught word, frame by frame
- *   wordPart / teachWord   pick the word out of a recording; check three recordings, set the threshold
+ *   wordRange / withEcho / teachWord   pick the word out of a recording; the same from further away;
+ *                are the recordings good enough?
+ *   limits       how well must it fit?
  * Reference implementation and measurements: training/skip_word/.
  */
 (function (root) {
@@ -200,6 +203,47 @@
     }
   }
 
+  /**
+   * Echo, a fan or somebody else's voice make everything fit worse: your word, and any other speech just
+   * as much. So every frame also gets a number for how far it is from ALL speech (`frame.common`, 0 on
+   * average), and most of that is taken off again when it is compared with your word. Without it 49 % of
+   * the words said across a room were heard the first time, with it 73 % (training/skip_word/README.md).
+   */
+  const COMMON = 0.8;
+  class Common {
+    /**
+     * @param speech ordinary speech (Float32Array(K)[])
+     * @param known its own numbers, worked out beforehand (models/kws_common.bin, 255 = 1)
+     * @param o { every, closest, mean } (models/kws.json)
+     */
+    constructor(speech, known, { every, closest, mean }) {
+      speech.forEach((x, i) => (x.common = COMMON * (known[i] / 255 - mean)));
+      const K = speech[0].length;
+      this.some = new Float32Array(Math.ceil(speech.length / every) * K);
+      for (let i = 0, o = 0; i < speech.length; i += every, o += K) this.some.set(speech[i], o);
+      this.top = new Float64Array(closest);
+      this.mean = mean;
+    }
+    /** @returns the frame, with its number */
+    mark(x) {
+      const { some, top } = this;
+      const K = x.length;
+      top.fill(-1);
+      for (let o = 0; o < some.length; o += K) {
+        let s = 0;
+        for (let i = 0; i < K; i++) s += some[o + i] * x[i];
+        if (s <= top[0]) continue;
+        let k = 0; // (top is sorted, the smallest first)
+        for (; k + 1 < top.length && top[k + 1] < s; k++) top[k] = top[k + 1];
+        top[k] = s;
+      }
+      let m = 0;
+      for (const v of top) m += v / top.length;
+      x.common = COMMON * (1 - m - this.mean);
+      return x;
+    }
+  }
+
   const FAR = 9;
   const dist = (a, b) => {
     let s = 0;
@@ -223,12 +267,12 @@
       this.c2 = new Float64Array(M).fill(FAR); // two frames ago
       this.d1 = new Float64Array(M).fill(FAR); // distances one frame ago
     }
-    push(x) {
+    push(x, common = x.common || 0) {
       const { tpl, c1, c2, d1 } = this;
       const M = tpl.length;
       const c = new Float64Array(M);
       const d = new Float64Array(M);
-      for (let i = 0; i < M; i++) d[i] = dist(tpl[i], x);
+      for (let i = 0; i < M; i++) d[i] = dist(tpl[i], x) - common;
       c[0] = d[0];
       for (let i = 1; i < M; i++) {
         const same = c1[i - 1] + d[i];
@@ -268,11 +312,24 @@
       }
       return n >= Math.min(2, this.warps.length);
     }
+    /** How badly what has been said of it so far fits, once it is at least half said (as push() for all of it). */
+    halfway() {
+      const c = this.warps
+        .map(({ c1, tpl }) => {
+          let best = FAR;
+          for (let i = tpl.length >> 1; i < tpl.length; i++) best = Math.min(best, c1[i] / (i + 1));
+          return best;
+        })
+        .sort((a, b) => a - b);
+      return c.length > 1 ? (c[0] + c[1]) / 2 : c[0];
+    }
     /** The best match if the sound went on like this; what was heard so far stays as it was. */
     peek(feats) {
       const keep = this.warps.map(({ c1, c2, d1 }) => ({ c1, c2, d1 }));
-      const best = Math.min(FAR, ...feats.map((x) => this.push(x)));
+      let half = FAR;
+      const best = Math.min(FAR, ...feats.map((x) => [this.push(x), (half = Math.min(half, this.halfway()))][0]));
       this.warps.forEach((w, i) => Object.assign(w, keep[i]));
+      this.peekedHalf = half;
       return best;
     }
   }
@@ -291,8 +348,8 @@
     return out;
   }
 
-  /** Where the word is in a recording: the features from its first to its last loud frame. */
-  function wordPart(samples, feats) {
+  /** Where the word is in a recording: the features from its first to its last loud frame, as [from, to]. */
+  function wordRange(samples) {
     const l = levels(samples);
     const sorted = Float32Array.from(l).sort();
     const th = Math.max(sorted[sorted.length - 1] * 0.08, sorted[Math.floor(sorted.length * 0.2)] * 2.5);
@@ -300,8 +357,29 @@
     while (a < l.length && l[a] <= th) a++;
     let b = l.length - 1;
     while (b > a && l[b] <= th) b--;
-    return feats.slice(a + LAG, b + LAG + 1);
+    return [a + LAG, b + LAG + 1];
   }
+
+  /**
+   * The recording as it would sound from further away: with a room's echo (700 single echoes that fade out
+   * over 0.4 s, the high tones softer). You teach the word close to the computer and say it from anywhere.
+   * @param wet how loud the echo is, 1 = as loud as the voice itself
+   */
+  function withEcho(samples, wet, seed = 1) {
+    const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+    const N = 700;
+    const taps = Array.from({ length: N }, () => {
+      const at = Math.round((0.003 + 0.417 * rnd()) * RATE);
+      return { at, g: (rnd() < 0.5 ? -1 : 1) * Math.pow(10, (-3 * at) / RATE / 0.4) };
+    });
+    const k = wet / Math.sqrt(taps.reduce((s, t) => s + t.g * t.g, 0));
+    const e = new Float32Array(samples.length);
+    for (const { at, g } of taps) for (let i = at, a = k * g; i < e.length; i++) e[i] += a * samples[i - at];
+    const out = Float32Array.from(samples);
+    for (let i = 1; i < e.length; i++) out[i] += 0.55 * e[i] + 0.45 * e[i - 1];
+    return out;
+  }
+  const ECHOES = [0.7, 1.5];
 
   const MIN_FRAMES = 11; // 0.44 s: shorter words are too easy to hear by accident
   const MAX_FRAMES = 50;
@@ -310,7 +388,7 @@
   function takesDiffer(a, b) {
     const w = new Warp(a);
     let best = FAR;
-    for (const x of padded(b)) best = Math.min(best, w.push(x));
+    for (const x of padded(b)) best = Math.min(best, w.push(x, 0));
     return best;
   }
 
@@ -323,27 +401,37 @@
   }
   const padded = (t) => [t[0], t[0], t[0], ...t, t[t.length - 1], t[t.length - 1], t[t.length - 1]];
 
+  /** How close two of your words are to each other. */
+  const alike = (a, b) => Math.min(...b.map((t) => closest(a, padded(t))), ...a.map((t) => closest(b, padded(t))));
+
   /**
-   * Are the recordings good enough, and how close must a match be?
-   * The word is compared with a sample of ordinary English and Hindi speech: the threshold stays
-   * 20 % below the closest thing in there. Your other word must stay out of reach too, both ways
-   * (by 10 %: with 78 pairs of different words nothing was refused, and neither was ever taken for
-   * the other; the same word taught twice was always refused).
-   * @param speech features of ordinary speech (array of Float32Array)
-   * @param other your other word { templates, threshold }, if you have one
-   * @returns { ok, threshold, nearest } or { ok: false, problem: 'common' | 'alike' }
+   * Are the recordings good enough?
+   * @param speech a sample of ordinary English and Hindi speech (array of Float32Array): the closest
+   *   thing in there to your word (`nearest`) says how well a match must fit, see limits()
+   * @param other the recordings of your other word, if you have one: it must sound different
+   * @returns { ok, nearest } or { ok: false, problem: 'common' | 'alike', nearest }
    */
   function teachWord(templates, speech, other) {
     const nearest = closest(templates, speech);
-    if (nearest < 0.33) return { ok: false, problem: 'common', nearest };
-    let threshold = Math.min(0.4, Math.max(0.24, 0.8 * nearest));
+    if (nearest < 0.3) return { ok: false, problem: 'common', nearest };
     if (other) {
-      const alike = Math.min(...other.templates.map((t) => closest(templates, padded(t))));
-      const back = Math.min(...templates.map((t) => closest(other.templates, padded(t))));
-      if (0.9 * alike < 0.24 || 0.9 * back < other.threshold) return { ok: false, problem: 'alike', nearest: Math.min(alike, back) };
-      threshold = Math.min(threshold, 0.9 * alike);
+      const a = alike(templates, other); // (52 pairs: the same word again 0.24 at most, another word 0.29 and up in 95 %)
+      if (a < 0.25) return { ok: false, problem: 'alike', nearest: a };
     }
-    return { ok: true, threshold, nearest };
+    return { ok: true, nearest };
+  }
+
+  /**
+   * How well must a sound fit to count as your word? Compared with the closest everyday speech:
+   *   once   this well, and one time is enough
+   *   twice  a bit worse is enough if you said it twice within a few seconds
+   * strict: somebody is on screen who must not be skipped by mistake.
+   * Per hour of non-stop talking (97 h): strict 0.03 mistakes, otherwise 0.4 (then it hits somebody nobody protects).
+   */
+  const LIMITS = { strict: { once: 0.75, twice: 0.85 }, normal: { once: 0.85, twice: 0.95 }, most: { once: 0.46, twice: 0.49 } };
+  function limits(nearest, strict) {
+    const l = strict ? LIMITS.strict : LIMITS.normal;
+    return { once: Math.min(LIMITS.most.once, l.once * nearest), twice: Math.min(LIMITS.most.twice, l.twice * nearest) };
   }
 
   // ---------- saving: features as int8 in base64 (a few KB; no sound is stored) ----------
@@ -364,6 +452,6 @@
     return out;
   }
 
-  CRGA.word = { RATE, FRAME, MELS, MIN_FRAMES, MAX_FRAMES, Fbank, Projector, SpeechHead, Warp, WordMatcher, levels, wordPart, takesDiffer, teachWord, packTemplate, unpackTemplate, normalise };
+  CRGA.word = { RATE, FRAME, MELS, MIN_FRAMES, MAX_FRAMES, Fbank, Projector, SpeechHead, Common, Warp, WordMatcher, levels, wordRange, withEcho, ECHOES, takesDiffer, closest, alike, teachWord, limits, packTemplate, unpackTemplate, normalise };
   if (typeof module !== 'undefined' && module.exports) module.exports = CRGA;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

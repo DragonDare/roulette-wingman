@@ -2,7 +2,7 @@
  * EncounterTracker: counts every stranger exactly once as
  *   males   - a male was detected (face or voice), whether or not the skip click worked
  *   females - confirmed female (face or voice)
- *   unclear - left before we could tell (no face and no voice, or the model stayed unsure)
+ *   unclear - left before we could tell (no face and no voice, or the model stayed unsure), or looked under age
  *   groups  - a group chat (2+ strangers on screen)
  *
  * A stranger first counted female who is later skipped because a man appeared is moved

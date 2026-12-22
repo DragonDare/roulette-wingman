@@ -94,6 +94,7 @@
     skippedBody: 0,
     skippedGroup: 0,
     skippedIdle: 0,
+    skippedYoung: 0,
     since: null,
   });
 

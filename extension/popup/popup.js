@@ -57,7 +57,7 @@ async function paintStats() {
   $('sUnclear').textContent = s.unclear;
   $('sGroups').textContent = s.groups;
   $('since').textContent = s.since ? `· since ${new Date(s.since).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}` : '· all time';
-  $('skipBreakdown').textContent = `Skipped automatically: ${s.skippedFace} by face, ${s.skippedBody || 0} by body (face hidden), ${s.skippedVoice} by voice, ${s.skippedGroup} group chats, ${s.skippedIdle} silent/no face.`;
+  $('skipBreakdown').textContent = `Skipped automatically: ${s.skippedFace} by face, ${s.skippedBody || 0} by body (face hidden), ${s.skippedVoice} by voice, ${s.skippedGroup} group chats, ${s.skippedIdle} silent/no face, ${s.skippedYoung || 0} looked under age.`;
 }
 
 function send(type, more) {

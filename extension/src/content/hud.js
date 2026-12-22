@@ -9,57 +9,68 @@
     :host { all: initial; }
     * { box-sizing: border-box; }
     .panel {
-      position: fixed; z-index: 2147483646; left: 16px; bottom: 16px; width: 286px;
-      font: 12px/1.4 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-      color: #e8eaf0; background: rgba(17, 20, 28, 0.92); border: 1px solid rgba(255,255,255,0.08);
-      border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,0.45); backdrop-filter: blur(6px);
-      user-select: none; overflow: hidden;
+      --text: #eef1f7; --muted: #a7b0c2; --male: #ff9a9f; --female: #6fe3a1; --unsure: #ffcf70; --line: rgba(255,255,255,0.1);
+      position: fixed; z-index: 2147483646; left: 12px; bottom: 12px; width: 210px; overflow: hidden; cursor: move; user-select: none;
+      font: 500 10.5px/14px ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--text);
+      background: rgba(19, 22, 32, 0.86); border-radius: 9px; box-shadow: 0 0 0 1px var(--line), 0 3px 12px rgba(0,0,0,0.35); backdrop-filter: blur(8px);
+      font-variant-numeric: tabular-nums;
     }
-    .head { display: flex; align-items: center; gap: 6px; padding: 8px 10px; cursor: move;
-      background: rgba(255,255,255,0.04); border-bottom: 1px solid rgba(255,255,255,0.06); }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: #6b7280; flex: none; }
-    .dot.on { background: #22c55e; box-shadow: 0 0 8px #22c55e; }
-    .dot.busy { background: #f59e0b; }
-    .dot.err { background: #ef4444; }
-    .title { font-weight: 650; letter-spacing: 0.2px; flex: 1; white-space: nowrap; }
-    .btn { all: unset; cursor: pointer; padding: 2px 7px; border-radius: 6px; color: #cbd5e1;
-      background: rgba(255,255,255,0.07); font-size: 11px; }
-    .btn:hover { background: rgba(255,255,255,0.15); color: #fff; }
-    .btn.keep { color: #86efac; }
-    .btn.keep:hover { background: rgba(34,197,94,0.25); }
-    .body { padding: 8px 10px 10px; display: grid; grid-template-columns: 64px 1fr; gap: 4px 8px; }
-    .k { color: #8b93a7; }
-    .v { color: #e8eaf0; min-height: 16px; }
-    .word { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
-    .word .on { color: #86efac; }
-    .word .btn { white-space: nowrap; }
-    .chips { display: flex; flex-wrap: wrap; gap: 4px; }
-    .chip { padding: 0 6px; border-radius: 9px; font-size: 11px; font-weight: 600; }
-    .chip.m { background: rgba(239,68,68,0.18); color: #fca5a5; }
-    .chip.f { background: rgba(34,197,94,0.18); color: #86efac; }
-    .chip.u { background: rgba(245,158,11,0.18); color: #fcd34d; }
-    .verdict.keep { color: #86efac; font-weight: 650; }
-    .verdict.skip { color: #fca5a5; font-weight: 650; }
-    .stats { grid-column: 1 / -1; margin-top: 4px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.06);
-      color: #8b93a7; font-size: 11px; display: grid; grid-template-columns: 1fr auto auto auto auto; gap: 2px 10px;
-      font-variant-numeric: tabular-nums; }
-    .stats b { font-weight: 700; font-size: 12px; }
-    .stats .sm { color: #fca5a5; }
-    .stats .sf { color: #86efac; }
-    .stats .su { color: #8b93a7; }
-    .stats .sm b { color: #fecaca; }
-    .stats .sf b { color: #bbf7d0; }
-    .stats .su b { color: #cbd5e1; }
-    .stats .sg { color: #c4b5fd; }
-    .stats .sg b { color: #ddd6fe; }
-    .toast { margin: 0 10px 10px; padding: 6px 8px; border-radius: 8px; font-weight: 600; display: none; }
-    .toast.show { display: block; }
-    .toast.skip { background: rgba(239,68,68,0.2); color: #fecaca; }
-    .toast.keep { background: rgba(34,197,94,0.18); color: #bbf7d0; }
-    .toast.warn { background: rgba(245,158,11,0.2); color: #fde68a; }
-    .toast.info { background: rgba(59,130,246,0.2); color: #bfdbfe; }
-    .collapsed .body, .collapsed .toast { display: none; }
-    .collapsed { width: auto; }
+    .panel button { all: unset; box-sizing: border-box; cursor: pointer; }
+    .panel button:focus-visible { outline: 1.5px solid #8ab4ff; outline-offset: -1px; }
+    .panel svg { width: 12px; height: 12px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+    /* the strip on top: what the filter thinks, readable from the side by its colour alone */
+    .strip { display: flex; align-items: flex-start; padding: 3px 22px 3px 0; background: rgba(255,255,255,0.07); font-size: 11.5px; line-height: 15px; font-weight: 650; }
+    .strip.keep { background: #15764a; }
+    .strip.skip { background: #a5323f; }
+    .dot { flex: none; width: 7px; height: 15px; padding: 4px 5px 4px 8px; box-sizing: content-box; margin: -4px 0; }
+    .dot::before { content: ''; display: block; width: 7px; height: 7px; margin-top: 4px; border-radius: 50%; background: #7b8498; }
+    .dot.on::before { background: #2fd673; }
+    .dot.busy::before { background: #f7b23b; }
+    .dot.err::before { background: #ff5a5f; }
+    .strip.keep .dot::before, .strip.skip .dot::before { background: #fff; }
+    .status { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .panel .fold { position: absolute; top: 2px; right: 3px; width: 17px; height: 17px; border-radius: 5px; text-align: center; font: 600 13px/16px system-ui, sans-serif; color: rgba(255,255,255,0.75); }
+    .mid { display: flex; gap: 6px; padding: 4px 4px 4px 8px; }
+    .rows { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+    .row { display: flex; gap: 5px; min-height: 14px; }
+    .row > svg { margin-top: 1px; color: var(--muted); }
+    .v { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .v b { font-weight: 700; margin-right: 6px; }
+    .m { color: var(--male); } .f { color: var(--female); } .u { color: var(--unsure); } .g { color: #cabdff; }
+    .words { display: flex; flex-wrap: wrap; gap: 2px 3px; }
+    .panel .say { padding: 0 3px; border-radius: 4px; background: rgba(255,255,255,0.09); font-size: 10px; white-space: nowrap; }
+    .say.on span { color: var(--female); }
+    .say.warn span { color: var(--unsure); }
+    .side { display: flex; flex-direction: column; gap: 3px; width: 46px; flex: none; }
+    .panel .btn { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 17px; border-radius: 5px; background: rgba(255,255,255,0.11); font-weight: 600; }
+    .panel .btn.keep { color: var(--female); }
+    .panel .btn:hover, .panel .say:hover, .panel .fold:hover { background: rgba(255,255,255,0.24); color: #fff; }
+    .foot { position: relative; padding: 3px 8px 4px; border-top: 1px solid var(--line); color: var(--muted); }
+    .stats { display: grid; grid-template-columns: 1fr repeat(4, auto); column-gap: 6px; font-size: 10px; line-height: 13px; white-space: nowrap; }
+    .stats b { font-weight: 700; }
+    .stats .n { display: flex; align-items: center; justify-content: flex-end; gap: 3px; }
+    .stats svg { width: 11px; height: 11px; }
+    .ends { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; gap: 5px; }
+    .who { font-weight: 650; }
+    .who.filter { color: #9cc4ff; }
+    .who.you { color: var(--text); }
+    .who.them { color: #ffbb80; }
+    /* messages lie on top of the counters for a moment: the panel stays as small as it is */
+    .toast { position: absolute; left: 0; right: 0; bottom: 0; min-height: 100%; padding: 4px 8px; display: none; align-items: center; font-weight: 600; line-height: 13px; color: #fff; }
+    .toast.show { display: flex; }
+    .toast.skip { background: #7c2933; }
+    .toast.keep { background: #155c3c; }
+    .toast.warn { background: #74500f; }
+    .toast.info { background: #26467a; }
+    .collapsed { width: auto; display: flex; }
+    .collapsed .status, .collapsed .rows, .collapsed .foot { display: none; }
+    .collapsed .strip { padding: 0; align-items: center; }
+    .collapsed .dot { padding-right: 8px; }
+    .collapsed .mid { padding: 3px 22px 3px 4px; }
+    .collapsed .side { flex-direction: row; width: auto; }
+    .collapsed .btn { padding: 0 6px; }
+    .collapsed [data-act=toggle] { min-width: 46px; }
+    .room { position: fixed; inset: 0; visibility: hidden; pointer-events: none; }
     .banner { position: fixed; z-index: 2147483647; left: 50%; top: 18px; transform: translateX(-50%);
       background: #2563eb; color: #fff; padding: 10px 16px; border-radius: 10px; font: 600 14px system-ui, sans-serif;
       box-shadow: 0 8px 24px rgba(0,0,0,0.4); display: none; pointer-events: none; }
@@ -85,17 +96,21 @@
     .ended.filter { background: #2563eb; }
     .ended.you { background: #475569; }
     .ended.them { background: #c2410c; }
-    .who { font-weight: 650; }
-    .who.filter { color: #93c5fd; }
-    .who.you { color: #cbd5e1; }
-    .who.them { color: #fdba74; }
-    .stats .ends { grid-column: 1 / -1; }
     canvas.boxes { position: fixed; z-index: 2147483645; pointer-events: none; left: 0; top: 0; }
   `;
 
   // Mac keyboards: Chrome's Alt is the Option key
   const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
   const KEY = (k) => (MAC ? `⌥ Option+Shift+${k}` : `Alt+Shift+${k}`);
+
+  const icon = (d) => `<svg viewBox="0 0 16 16">${d}</svg>`;
+  const ICON = {
+    face: icon('<circle cx="8" cy="8" r="6.5"/><path d="M5.5 9.8c1.3 1.7 3.7 1.7 5 0M5.8 6.2v.3M10.2 6.2v.3"/>'),
+    voice: icon('<path d="M1.5 7v2M4.7 4.5v7M8 2v12M11.3 5v6M14.5 7v2"/>'),
+    last: icon('<path d="M2.5 3.2 9.5 8l-7 4.8zM13 3v10"/>'),
+    word: icon('<rect x="5.6" y="1.2" width="4.8" height="8.2" rx="2.4"/><path d="M2.8 7.5a5.2 5.2 0 0 0 10.4 0M8 12.7v2.1"/>'),
+    group: icon('<circle cx="5.6" cy="5" r="2.6"/><path d="M1 13.5c0-5 9.2-5 9.2 0M10.6 2.6a2.6 2.6 0 0 1 0 4.8M12.4 9.9c1.6.5 2.6 1.7 2.6 3.6"/>'),
+  };
 
   function createHud({ onToggle, onSkipNow, onKeep, onTeachWord }) {
     const host = document.createElement('div');
@@ -108,29 +123,32 @@
       <div class="mark"><div class="ring"></div><div class="marktext"></div></div>
       <div class="ended"></div>
       <div class="ended note"></div>
+      <div class="room"></div>
       <div class="panel">
-        <div class="head">
-          <span class="dot"></span><span class="title">Gender Filter</span>
-          <button class="btn keep" data-act="keep" title="Keep this person: never skip them automatically (${KEY('K')})">Keep</button>
-          <button class="btn" data-act="skip" title="Skip this person now">Skip</button>
-          <button class="btn" data-act="toggle" title="Pause the filter for this person (${KEY('G')}). It goes on again by itself with the next one.">Pause</button>
-          <button class="btn" data-act="collapse" title="Collapse">–</button>
+        <div class="strip"><span class="dot"></span><span class="status" data-f="status">Starting…</span></div>
+        <button class="fold" data-act="collapse" title="Collapse">–</button>
+        <div class="mid">
+          <div class="rows">
+            <div class="row" title="Face">${ICON.face}<span class="v" data-f="face">–</span></div>
+            <div class="row" title="Voice">${ICON.voice}<span class="v" data-f="voice">–</span></div>
+            <div class="row" title="Who ended the last chat">${ICON.last}<span class="v" data-f="last">–</span></div>
+            <div class="row">${ICON.word}<span class="words"><button class="say" data-act="word">skip<span data-f="word"></span></button><button class="say" data-act="pauseword">pause<span data-f="pauseword"></span></button></span></div>
+          </div>
+          <div class="side">
+            <button class="btn keep" data-act="keep" title="Keep this person: never skip them automatically (${KEY('K')})">Keep</button>
+            <button class="btn" data-act="skip" title="Skip this person now">Skip</button>
+            <button class="btn" data-act="toggle" title="Pause the filter for this person (${KEY('G')}). It goes on again by itself with the next one.">Pause</button>
+          </div>
         </div>
-        <div class="body">
-          <span class="k">Face</span><span class="v" data-f="face">–</span>
-          <span class="k">Voice</span><span class="v" data-f="voice">–</span>
-          <span class="k">Skip word</span><span class="v word"><span data-f="word">–</span><button class="btn" data-act="word" title="Your skip word: say it and the person is skipped, hands free">Teach</button></span>
-          <span class="k">Pause word</span><span class="v word"><span data-f="pauseword">–</span><button class="btn" data-act="pauseword" title="Your pause word: say it and the filter leaves this person alone, hands free. It goes on again by itself with the next one.">Teach</button></span>
-          <span class="k">Status</span><span class="v verdict" data-f="status">Starting…</span>
-          <span class="k">Last</span><span class="v" data-f="last">–</span>
-          <div class="stats" data-f="stats"></div>
-        </div>
-        <div class="toast"></div>
+        <div class="foot"><div class="stats" data-f="stats"></div><div class="toast"></div></div>
       </div>`;
     const $ = (s) => root.querySelector(s);
     const panel = $('.panel');
     const dot = $('.dot');
-    const fields = { face: $('[data-f=face]'), voice: $('[data-f=voice]'), word: $('[data-f=word]'), pauseword: $('[data-f=pauseword]'), status: $('[data-f=status]'), last: $('[data-f=last]'), stats: $('[data-f=stats]') };
+    const strip = $('.strip');
+    const room = $('.room'); // as big as the window (without its scrollbars)
+    const fields = { face: $('[data-f=face]'), voice: $('[data-f=voice]'), status: $('[data-f=status]'), last: $('[data-f=last]'), stats: $('[data-f=stats]') };
+    const wordFields = { skip: $('[data-f=word]'), pause: $('[data-f=pauseword]') };
     const toast = $('.toast');
     const banner = $('.banner');
     const mark = $('.mark');
@@ -153,66 +171,85 @@
       putPanel();
     };
 
-    let dragged = null; // {left, top} you dragged the panel to; null: it stays in the bottom left corner
-    /** Put it there, all of it inside the window (which may be smaller now, or the panel taller: expanded). */
-    const putPanel = (w, h) => {
-      if (!dragged) return;
+    // Where you dragged the panel to: how far from the nearest corner of the window ({x: {side, gap}, y: ...}), so
+    // that it stays in that corner when it's collapsed or the window changes. null: bottom left.
+    let spot = null;
+    const nearest = (r, w, h) => ({
+      x: r.left + r.width / 2 <= w / 2 ? { side: 'left', gap: r.left } : { side: 'right', gap: w - r.right },
+      y: r.top + r.height / 2 <= h / 2 ? { side: 'top', gap: r.top } : { side: 'bottom', gap: h - r.bottom },
+    });
+    /** Put it there, all of it inside the window (which may be smaller now, or the panel bigger: expanded). */
+    const putPanel = () => {
+      if (!spot) return;
       const r = panel.getBoundingClientRect();
-      w ??= Math.ceil(r.width);
-      h ??= Math.ceil(r.height);
-      panel.style.left = `${Math.max(0, Math.min(innerWidth - w, dragged.left))}px`;
-      panel.style.top = `${Math.max(0, Math.min(innerHeight - h, dragged.top))}px`;
-      panel.style.bottom = 'auto';
+      const w = room.getBoundingClientRect();
+      const gap = (at, size, all) => `${Math.round(Math.max(0, Math.min(at.gap, all - size)))}px`;
+      Object.assign(panel.style, { left: 'auto', right: 'auto', top: 'auto', bottom: 'auto' });
+      panel.style[spot.x.side] = gap(spot.x, r.width, w.width);
+      panel.style[spot.y.side] = gap(spot.y, r.height, w.height);
     };
-    const onResize = () => putPanel();
-    window.addEventListener('resize', onResize);
+    window.addEventListener('resize', putPanel);
 
     // restore position / collapsed state
+    const setCollapsed = (on) => {
+      panel.classList.toggle('collapsed', on);
+      collapseBtn.textContent = on ? '+' : '–';
+      collapseBtn.title = on ? 'Show everything' : 'Collapse';
+      putPanel();
+    };
     chrome.storage.local.get('hud').then(({ hud }) => {
       if (!hud) return;
-      if (hud.left != null) dragged = { left: hud.left, top: hud.top };
-      if (hud.collapsed) {
-        panel.classList.add('collapsed');
-        collapseBtn.textContent = '+';
+      if (hud.x && hud.y) spot = { x: hud.x, y: hud.y };
+      else if (hud.left != null) {
+        // stored by a version whose panel was bigger: the corner it was in then
+        const [w, h] = hud.collapsed ? [282, 38] : [286, 267];
+        const all = room.getBoundingClientRect();
+        spot = nearest(new DOMRect(hud.left, hud.top, w, h), all.width, all.height);
       }
-      putPanel();
+      setCollapsed(!!hud.collapsed);
     });
     const savePos = () => {
-      chrome.storage.local.set({ hud: { ...dragged, collapsed: panel.classList.contains('collapsed') } });
+      chrome.storage.local.set({ hud: { ...spot, collapsed: panel.classList.contains('collapsed') } });
     };
 
     root.addEventListener('click', (e) => {
-      const act = e.target && e.target.getAttribute && e.target.getAttribute('data-act');
+      const act = e.target.closest && e.target.closest('[data-act]')?.getAttribute('data-act');
       if (act === 'toggle') onToggle();
       if (act === 'skip') onSkipNow();
       if (act === 'keep') onKeep();
       if (act === 'word') onTeachWord('skip');
       if (act === 'pauseword') onTeachWord('pause');
       if (act === 'collapse') {
-        panel.classList.toggle('collapsed');
-        collapseBtn.textContent = panel.classList.contains('collapsed') ? '+' : '–';
-        putPanel();
+        setCollapsed(!panel.classList.contains('collapsed'));
         savePos();
       }
     });
 
-    // drag by header
-    $('.head').addEventListener('pointerdown', (e) => {
-      if (e.target.closest('.btn')) return;
+    // drag it anywhere, except by its buttons (while dragging it may hang over the edge)
+    panel.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || e.target.closest('button')) return;
       const r = panel.getBoundingClientRect();
-      const dx = e.clientX - r.left;
-      const dy = e.clientY - r.top;
+      let moved = false;
       const move = (ev) => {
-        dragged = { left: ev.clientX - dx, top: ev.clientY - dy };
-        putPanel(60, 30); // (while dragging it may hang over the edge)
+        const dx = ev.clientX - e.clientX;
+        const dy = ev.clientY - e.clientY;
+        if (!moved && Math.hypot(dx, dy) < 3) return; // (a click)
+        moved = true;
+        const all = room.getBoundingClientRect();
+        const left = Math.max(0, Math.min(all.width - 60, r.left + dx));
+        const top = Math.max(0, Math.min(all.height - 30, r.top + dy));
+        Object.assign(panel.style, { left: `${left}px`, top: `${top}px`, right: 'auto', bottom: 'auto' });
+        spot = nearest(new DOMRect(left, top, r.width, r.height), all.width, all.height);
       };
       const up = () => {
         window.removeEventListener('pointermove', move, true);
         window.removeEventListener('pointerup', up, true);
-        savePos();
+        window.removeEventListener('pointercancel', up, true);
+        if (moved) savePos();
       };
       window.addEventListener('pointermove', move, true);
       window.addEventListener('pointerup', up, true);
+      window.addEventListener('pointercancel', up, true);
     });
 
     let toastTimer = null;
@@ -285,20 +322,21 @@
     let endedTimer = null;
     /**
      * Say who ended the last chat: at the top of the stranger's video for a moment, and in the panel's
-     * "Last" row until the next one.
+     * row for it until the next one.
      * @param who 'filter' | 'you' | 'them'
-     * @param why e.g. "male face (92%)", or ''
+     * @param why e.g. "face hidden, hair/body looks male (83%)", or ''
+     * @param short the same in fewer words, for the panel
      * @param rect where the stranger's video is (null: top centre of the page)
      */
-    function showEnded(who, why, rect, ms = 3000) {
+    function showEnded(who, why, rect, short = why, ms = 3000) {
       hideNote();
       showLine(ended, who, ENDED[who], why, rect);
       clearTimeout(endedTimer);
       endedTimer = setTimeout(hideEnded, ms);
-      const b = line('span', ENDED[who]);
+      const b = line('span', short ? `${who}: ` : ENDED[who]);
       b.className = `who ${who}`;
-      fields.last.replaceChildren(b, ...(why ? [` · ${why}`] : []));
-      fields.last.title = who === 'them' ? 'They pressed Next or lost their connection: the two look the same from here' : '';
+      fields.last.replaceChildren(b, ...(short ? [short] : []));
+      fields.last.title = `Last chat: ${ENDED[who]}${why ? `, ${why}` : who === 'them' ? ' (they pressed Next or lost their connection: the two look the same from here)' : ''}`;
     }
 
     function hideEnded() {
@@ -320,19 +358,18 @@
     function setVisible(v) {
       visible = v;
       panel.style.display = v ? '' : 'none';
+      if (v) putPanel();
     }
 
     const pct = (p) => `${Math.round(p * 100)}%`;
-    function chipsHtml(faces, rule) {
-      if (!faces.length) return '';
-      return `<span class="chips">${faces
-        .map((f) => {
-          const pm = CRGA.maleScore(f);
-          const cls = pm >= rule.male ? 'm' : 1 - pm >= rule.female ? 'f' : 'u';
-          const label = f.gender === 'male' ? '♂' : '♀';
-          return `<span class="chip ${cls}">${label} ${pct(f.prob)}</span>`;
-        })
-        .join('')}</span>`;
+    const FACES_SHOWN = 3; // (that's what fits; all of them in the tooltip)
+    function facesHtml(faces, rule) {
+      const one = (f) => {
+        const pm = CRGA.maleScore(f);
+        const cls = pm >= rule.male ? 'm' : 1 - pm >= rule.female ? 'f' : 'u';
+        return `<b class="${cls}">${f.gender === 'male' ? '♂' : '♀'} ${pct(f.prob)}</b>`;
+      };
+      return faces.slice(0, FACES_SHOWN).map(one).join('') + (faces.length > FACES_SHOWN ? `+${faces.length - FACES_SHOWN}` : '');
     }
 
     // The panel is drawn about 10 times a second, and mostly nothing has changed: only touch what has
@@ -345,34 +382,41 @@
       was[prop] = value;
       el[prop] = value;
     }
-    /** view: see main.js buildView() */
+    /** view: see main.js buildView(). What is cut short in the panel is there in full in the tooltips. */
     function render(view) {
+      const tips = view.tips || {};
       set(dot, 'className', `dot ${view.dot || ''}`);
-      set(dot, 'title', view.build ? `build ${view.build}` : '');
+      set(dot, 'title', `Gender Filter${view.build ? `, build ${view.build}` : ''}`);
+      set(strip, 'className', `strip ${view.statusKind || ''}`);
+      set(fields.status, 'textContent', view.status || '');
+      set(strip, 'title', tips.status || view.status || '');
       set(toggleBtn, 'textContent', view.enabled ? 'Pause' : 'Resume');
-      set(fields.face, 'innerHTML', view.faces ? chipsHtml(view.faces, view.rule) || `<span class="k">${view.faceNote || 'no face'}</span>` : '–');
+      const faces = view.faces || [];
+      const b = view.body;
+      set(fields.face, 'innerHTML', !view.faces ? '–' : facesHtml(faces, view.rule) || `${view.faceNote || 'no face'}${b ? ` &nbsp;<span class="${b.kind}">${b.text}</span>` : ''}`);
+      set(fields.face, 'title', faces.length ? `Face: ${faces.map((f) => `${f.gender} ${pct(f.prob)}`).join(', ')}` : tips.face || '');
       set(fields.voice, 'textContent', view.voice || '–');
-      for (const [id, f] of [['skip', fields.word], ['pause', fields.pauseword]]) {
+      set(fields.voice, 'title', `Voice: ${tips.voice || view.voice || '–'}`);
+      for (const [id, name, does] of [['skip', 'Skip word', 'the person is skipped'], ['pause', 'Pause word', 'the filter leaves this person alone, until the next one']]) {
         const w = view.words && view.words[id];
         if (!w) continue;
-        set(f, 'textContent', w.text);
-        set(f, 'className', w.on ? 'on' : '');
-        set(wordBtns[id], 'textContent', w.button);
+        set(wordFields[id], 'textContent', w.mark);
+        set(wordBtns[id], 'className', `say ${w.kind || ''}`);
+        set(wordBtns[id], 'title', `${name}: ${w.text}. Say it and ${does}, hands free. Click to ${w.click || 'teach another word'}.`);
       }
-      set(fields.status, 'textContent', view.status || '');
-      set(fields.status, 'className', `v verdict ${view.statusKind || ''}`);
+      const num = (n) => (n >= 10000 ? `${Math.floor(n / 1000)}k` : n || 0); // (in full in the tooltip)
       const row = (label, c, title) =>
-        `<span class="sl" title="${title}">${label}</span>` +
-        `<span class="sm" title="Males">♂ <b>${c.males || 0}</b></span>` +
-        `<span class="sf" title="Females">♀ <b>${c.females || 0}</b></span>` +
-        `<span class="su" title="Unclear: left before a face or voice was detected">? <b>${c.unclear || 0}</b></span>` +
-        `<span class="sg" title="Group chats (3+ people), always skipped">👥 <b>${c.groups || 0}</b></span>`;
+        `<span title="${title}">${label}</span>` +
+        `<span class="n m" title="Males: ${c.males || 0}">♂ <b>${num(c.males)}</b></span>` +
+        `<span class="n f" title="Females: ${c.females || 0}">♀ <b>${num(c.females)}</b></span>` +
+        `<span class="n" title="Unclear: ${c.unclear || 0} left before a face or voice was detected">? <b>${num(c.unclear)}</b></span>` +
+        `<span class="n g" title="Group chats (3+ people), always skipped: ${c.groups || 0}">${ICON.group}<b>${num(c.groups)}</b></span>`;
       set(
         fields.stats,
         'innerHTML',
-        row('This session', view.session || {}, 'Since this page was opened') + row('All time', view.stats || {}, 'Reset from the extension popup') +
+        row('Session', view.session || {}, 'Since this page was opened') + row('Total', view.stats || {}, 'All time. Reset from the extension popup') +
         (view.ends
-          ? `<span class="ends" title="Who ended the chats since this page was opened">Skipped by: <span class="who filter">filter ${view.ends.filter}</span> · <span class="who you">you ${view.ends.you}</span> · <span class="who them">them ${view.ends.them}</span></span>`
+          ? `<span class="ends" title="Who ended the chats since this page was opened">${ICON.last}<span class="who filter">filter ${view.ends.filter}</span><span class="who you">you ${view.ends.you}</span><span class="who them">them ${view.ends.them}</span></span>`
           : ''),
       );
     }
@@ -462,7 +506,7 @@
       clearTimeout(endedTimer);
       clearTimeout(noteTimer);
       clearMark();
-      window.removeEventListener('resize', onResize);
+      window.removeEventListener('resize', putPanel);
       host.remove();
       mounted = false;
     }

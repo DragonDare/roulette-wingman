@@ -359,11 +359,15 @@
       // all but clearly male faces: ask CLIP, which also sees hair, clothes and shoulders (face.tiebreak = body net)
       const pNet = pm.slice();
       const pClip = pm.map(() => null);
+      const young = pm.map(() => null);
       const tb = face.tiebreak;
       if (tb && tb.ready && tb.face) {
         for (let i = 0; i < pm.length; i++) {
           if (!tb.faceUnsure(pm[i])) continue;
-          pClip[i] = await tb.faceMale(video, GN.cropFor(boxes[i]));
+          const look = await tb.faceLook(video, GN.cropFor(boxes[i]));
+          young[i] = look.young;
+          if (face.ageOnly) continue; // (the double-check is turned off in the popup)
+          pClip[i] = look.male;
           pm[i] = tb.fuse(pm[i], pClip[i]);
         }
       }
@@ -377,6 +381,7 @@
         prob: pm[i] >= 0.5 ? pm[i] : 1 - pm[i],
         pNet: pNet[i], // P(male): gender net alone
         pClip: pClip[i], // P(male): CLIP on head + shoulders (null: not asked)
+        young: young[i], // looks under age? (> 0: more likely under 20 than not; null: not asked)
       }));
     } else {
       const results = await run(input, face.detectorUsed, lowLight);
@@ -410,6 +415,7 @@
     return !!ext;
   };
 
+  face.ageOnly = false; // ask it only about the age
   face.tiebreak = null; // set by main.js to CRGA.bodyNet when the face tie-breaker is on and loaded
   face.memory = () => api().tf.memory(); // diagnostics: GPU tensors held (leak check)
   CRGA.face = face;

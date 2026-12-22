@@ -84,7 +84,9 @@
         }
       }
       if (faceSpec) {
-        W.faceHead = keep(TF.tensor(faceSpec.head.w, [1, faceSpec.head.w.length], 'float32'));
+        const rows = [faceSpec.head, faceSpec.young].filter(Boolean);
+        W.faceHead = keep(TF.tensor(rows.flatMap((r) => r.w), [rows.length, rows[0].w.length], 'float32'));
+        W.faceBias = keep(TF.tensor(rows.map((r) => r.b), [rows.length], 'float32'));
         net.face = faceSpec;
       }
       if (head) {
@@ -100,7 +102,7 @@
       ctx = canvas.getContext('2d', { willReadFrequently: true });
       await precompile(() => {
         const e = embed(picture());
-        return [answer(e), ...(net.face ? [faceHead(e, W, faceSpec)] : [])];
+        return [answer(e), ...(net.face ? [faceHead(e, W)] : [])];
       });
       alive();
       // warm-up: moves the weights to the graphics card
@@ -108,7 +110,7 @@
       const e = await warmUp(warm, alive).finally(() => warm.dispose());
       if (net.face) {
         // also compile the face double-check's last steps (so its first real use is fast)
-        const f = faceHead(e, W, faceSpec);
+        const f = faceHead(e, W);
         await f.data();
         f.dispose();
       }
@@ -142,8 +144,9 @@
     return x.sub(mean).div(variance.add(1e-5).sqrt()).mul(w).add(b);
   }
   const linear = (x, w, b) => TF.fused.matMul({ a: x, b: w, transposeB: true, bias: b });
-  /** picture embedding of a head and shoulders -> P(male) (fitted by training/face_head.py) */
-  const faceHead = (e, W, spec) => TF.tidy(() => TF.sigmoid(TF.matMul(e, W.faceHead, false, true).squeeze().add(spec.head.b)));
+  /** picture embedding of a head and shoulders -> how male, how young (as odds: > 0 means more likely than
+   *  not; fitted by training/face_head.py and child_head.py) */
+  const faceHead = (e, W) => TF.tidy(() => TF.matMul(e, W.faceHead, false, true).squeeze([0]).add(W.faceBias));
 
   /** The network in small steps (so that loading can pause between them): input -> steps -> embedding */
   function steps() {
@@ -269,11 +272,12 @@
   };
 
   /**
-   * Face tie-breaker: P(male) according to CLIP for the head and shoulders around a face.
+   * CLIP's look at the head and shoulders around a face: { male: P(male), the face tie-breaker;
+   * young: do they look under age? > 0: more likely under 20 than not }
    * @param sq the gender net's square crop for the face (source pixels: {x, y, side})
    */
   net.faceMs = 0; // running average time of one face double-check (ms)
-  net.faceMale = async function faceMale(source, sq) {
+  net.faceLook = async function faceLook(source, sq) {
     const t0 = performance.now();
     const F = net.face;
     const S = net.spec.size;
@@ -286,13 +290,13 @@
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(source, cx - side / 2, cy - side / 2, side, side, 0, 0, S, S);
     const x = picture();
-    const pm = TF.tidy(() => faceHead(embed(x), net.W, F));
+    const out = TF.tidy(() => faceHead(embed(x), net.W));
     x.dispose();
-    const v = (await pm.data())[0];
-    pm.dispose();
+    const v = await out.data();
+    out.dispose();
     const ms = performance.now() - t0;
     net.faceMs = net.faceMs ? 0.8 * net.faceMs + 0.2 * ms : ms;
-    return v;
+    return { male: 1 / (1 + Math.exp(-v[0])), young: v.length > 1 ? v[1] : null };
   };
 
   /** Combined P(male) of the gender net and CLIP (weights chosen with training/face_head.py). */

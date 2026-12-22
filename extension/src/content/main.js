@@ -133,13 +133,13 @@
   const ends = { filter: 0, you: 0, them: 0 }; // since this page was opened
   const endLog = []; // diagnostics
   /** @param by 'filter' | 'you' (we just pressed Next for that reason) or null: the stranger is gone, find out */
-  function chatEnded(by, why = '') {
+  function chatEnded(by, why = '', short = why) {
     const who = whoEnded(by, state.lastInput, performance.now());
     state.lastInput = { next: -Infinity, other: -Infinity }; // that press is used up: not for the next stranger
     ends[who]++;
     endLog.push(why ? `${who}: ${why}` : who);
     if (endLog.length > 30) endLog.shift();
-    hud.showEnded(who, why, state.videoRect);
+    hud.showEnded(who, why, state.videoRect, short);
     log('chat ended by', who, why);
     noteChat(who, why);
   }
@@ -163,6 +163,7 @@
     if (bodyNet && !bodyNet.ready) c.secondModel = 'not loaded';
     // per frame, per face: male % shown (face model / second model), size, how sure it is a face
     if (judge.history.length) c.faces = judge.history.slice(-6).map((h) => h.faces.map((f) => `${n(f.male)} (${n(f.net)}/${n(f.clip)}) ${f.px}px s${n(f.score)}${f.dim ? ' dim' : ''}`).join(' + '));
+    if (judge.youngLooks.length) c.young = Math.round(judge.youngScore * 100) / 100; // (from 0.5 on: skipped)
     if (judge.bodyHistory.length) c.body = judge.bodyHistory.map(n);
     if (state.lastVoiceAt > -Infinity) c.talked = `${Math.round((performance.now() - state.lastVoiceAt) / 1000)} s before the end${ear.heardAt > state.partnerSince ? '' : ' (pitch only)'}`;
     if (groups.since != null) c.groupAfterMs = Math.round(performance.now() - groups.since); // since their second video came
@@ -249,17 +250,17 @@
     const now = performance.now();
     if (now - state.partnerSince < settings.undecidedMs || judge.locked || judge.decided || state.alerted) return;
     if (state.touchedAt > state.partnerSince || now - spotter.youTalkedAt < 20000) return;
-    siteNeedsYou(`undecided for ${Math.round(settings.undecidedMs / 1000)} s`, "Can't decide about this one: have a look");
+    siteNeedsYou(`undecided for ${Math.round(settings.undecidedMs / 1000)} s`, judge.looksYoung ? 'Looks young: check their age' : "Can't decide about this one: have a look");
   }
-  /** @param reason 'female-face' | 'female-voice' | 'maybe' (undecided, but probably a woman: a gentle call) */
+  /** @param reason 'female-face' | 'female-voice'; or, a gentle call, 'maybe' (undecided, but probably a woman) | 'young' (the same, and maybe under age) */
   function callYou(reason) {
-    const maybe = reason === 'maybe';
+    const maybe = reason === 'maybe' || reason === 'young';
     if (state.alerted === true || (maybe && state.alerted) || groupOnScreen() || !judge.alone()) return; // (a group is about to be skipped, also two women)
     state.alerted = maybe ? 'maybe' : true;
     if (!settings.alertSound && !settings.alertFlash) return;
     log('alert:', reason);
     hud.hideEnded(); // about the last stranger: not on top of this
-    const text = maybe ? 'Maybe a woman: have a look' : reason === 'female-voice' ? "Woman's voice (camera dark or no face)" : 'Woman on screen';
+    const text = reason === 'young' ? 'Looks young: check their age' : maybe ? 'Maybe a woman: have a look' : reason === 'female-voice' ? "Woman's voice (camera dark or no face)" : 'Woman on screen';
     alarm.start({ text, sound: settings.alertSound, flash: settings.alertFlash, gentle: maybe });
     listenForYou();
   }
@@ -286,76 +287,100 @@
       minSize: settings.minFaceSize,
     };
     const v = { enabled: filterOn(), stats, session, ends, rule, build: BUILD, words: { skip: wordView('skip'), pause: wordView('pause') } };
-    if (!settings.enabled) return { ...v, dot: '', status: `Off (Resume or ${/Mac/.test(navigator.platform) ? '⌥ Option' : 'Alt'}+Shift+G)`, voice: '–' };
+    if (!settings.enabled) return { ...v, dot: '', status: `Off. Resume or ${/Mac/.test(navigator.platform) ? '⌥⇧G' : 'Alt+Shift+G'}`, tips: { status: `Off until you turn it on again: Resume, or ${/Mac/.test(navigator.platform) ? '⌥ Option' : 'Alt'}+Shift+G` } };
     if (state.pause) {
       const here = state.pause.key && state.partnerKey;
-      return { ...v, dot: '', status: here ? 'Paused for this person. On again with the next one.' : state.pause.key ? 'Paused. On again with the next person.' : 'Paused for the next person, then on again.', voice: '–' };
+      return {
+        ...v,
+        dot: '',
+        status: here ? 'Paused for this person' : state.pause.key ? 'Paused until the next one' : 'Paused for the next person',
+        tips: { status: here || state.pause.key ? 'Paused. The filter goes on again by itself with the next person.' : 'Paused for the next person, then the filter goes on again by itself.' },
+      };
     }
     if (state.phase === 'error') return { ...v, dot: 'err', status: `Error: ${state.error}`, statusKind: 'skip' };
     if (state.phase === 'loading') return { ...v, dot: 'busy', status: 'Loading face model…' };
     if (state.phase === 'waiting') return { ...v, dot: 'on', status: 'Waiting for a video chat…' };
-    if (state.phase === 'cooldown') return { ...v, dot: 'busy', status: 'Skipped. Waiting for the next person…', statusKind: 'skip', faces: [] };
+    if (state.phase === 'cooldown') return { ...v, dot: 'busy', status: 'Skipped. Next one coming…', statusKind: 'skip', faces: [] };
 
     const res = state.lastResult;
     const locked = judge.locked && !judge.decided;
     const faces = res && !locked ? res.faces : [];
-    let faceNote = locked ? 'not checked any more (protected)' : res && res.none ? 'no picture yet' : res && res.dark ? 'camera dark' : 'no face';
-    const body = state.lastBody;
-    if (!locked && body && !judge.faceDecides(now) && now - body.at < 3000) {
-      const top = body.man >= body.woman && body.man >= body.none ? `man ${pct(body.man)}` : body.woman >= body.none ? `woman ${pct(body.woman)}` : 'nobody';
-      faceNote += ` · hair/body: ${top}`;
+    const tips = {};
+    const faceNote = locked ? 'protected ✓' : res && res.none ? 'no picture yet' : res && res.dark ? 'camera dark' : 'no face';
+    if (locked) tips.face = 'Protected: her face is not checked any more';
+    const seen = state.lastBody;
+    let body = null;
+    if (!locked && seen && !judge.faceDecides(now) && now - seen.at < 3000) {
+      if (seen.man >= seen.woman && seen.man >= seen.none) body = { kind: 'm', text: `body ♂ ${pct(seen.man)}` };
+      else if (seen.woman >= seen.none) body = { kind: 'f', text: `body ♀ ${pct(seen.woman)}` };
+      else body = { kind: '', text: 'nobody seen' };
+      tips.face = `Face: ${faceNote}. Hair, clothes and body: man ${pct(seen.man)}, woman ${pct(seen.woman)}, nobody ${pct(seen.none)}`;
     }
+    const left = judge.idleRemaining(now, state.partnerSince, state.lastVoiceAt);
+    const counting = left != null && canHear();
+    const talked = state.lastVoiceAt > -Infinity;
 
     let voiceText;
     const vs = voice.status();
     if (!settings.voiceEnabled) voiceText = 'off';
-    else if (judge.voiceVerdict) voiceText = `${judge.voiceVerdict.gender} voice · ${Math.round(judge.voiceVerdict.f0)} Hz`;
-    else if (judge.femaleBy === 'face') voiceText = 'not needed (female face seen)';
-    else if (judge.faceVisible(now)) voiceText = 'not needed (face visible)';
-    else if (judge.voiceHeld) voiceText = `${Math.round(judge.voiceHeld.f0)} Hz sounds male, but looks female: listening on`;
-    else if (vs === 'no-audio') voiceText = 'no audio from stranger';
-    else if (vs === 'blocked') voiceText = 'click the page once to enable audio';
-    else if (estimator.voicedSeconds > 0) voiceText = `listening… ${estimator.voicedSeconds.toFixed(1)}s · ~${Math.round(estimator.medianF0())} Hz`;
-    else voiceText = now - state.lastVoiceAt < 1500 ? 'they are talking…' : 'listening for a voice…';
+    else if (judge.voiceVerdict) voiceText = `${judge.voiceVerdict.gender}, ${Math.round(judge.voiceVerdict.f0)} Hz`;
+    else if (judge.femaleBy === 'face' || judge.faceVisible(now)) voiceText = 'not needed, face seen';
+    else if (judge.voiceHeld) {
+      voiceText = `${Math.round(judge.voiceHeld.f0)} Hz, looks female`;
+      tips.voice = `${Math.round(judge.voiceHeld.f0)} Hz sounds male, but they look female: listening on`;
+    } else if (vs === 'no-audio') voiceText = 'no sound from them';
+    else if (vs === 'blocked') {
+      voiceText = 'click the page once';
+      tips.voice = 'Click anywhere on the page once: Chrome only lets the filter listen after that';
+    } else if (estimator.voicedSeconds > 0) voiceText = `${estimator.voicedSeconds.toFixed(1)} s heard, ~${Math.round(estimator.medianF0())} Hz`;
+    else voiceText = now - state.lastVoiceAt < 1500 ? 'they are talking…' : !counting ? 'listening…' : talked ? 'stays if either talks' : 'stays if they talk';
 
     let status;
     let statusKind = '';
     if (groupOnScreen() && !judge.keptByUser) {
-      status = `Group chat (${Math.max(2, state.remotes.length) + 1} people): skipping…`;
+      status = `Group of ${Math.max(2, state.remotes.length) + 1}: skipping…`;
       statusKind = 'skip';
     } else {
       switch (judge.summary(now)) {
         case 'kept-by-user':
-          status = 'Kept by you ✓ (no auto-skip)';
+          status = 'Kept by you ✓';
+          tips.status = 'Kept by you: never skipped automatically';
           statusKind = 'keep';
           break;
         case 'female-face':
-          status = locked ? 'Female: staying ✓ (no auto-skip)' : 'Female: staying ✓ (watching for men)';
+          status = 'Female: staying ✓';
+          tips.status = locked ? 'Female: never skipped automatically' : 'Female: staying, and watching for men';
           statusKind = 'keep';
           break;
         case 'female-voice':
-          status = locked ? 'Female voice: staying ✓ (no auto-skip)' : 'Female voice: staying ✓ (watching faces)';
+          status = 'Female voice: staying ✓';
+          tips.status = locked ? 'Female voice: never skipped automatically' : 'Female voice: staying, and watching for faces';
           statusKind = 'keep';
           break;
         case 'checking-face':
-          status = judge.leansFemale ? 'Looks female, making sure…' : 'Checking face…';
+          status = judge.looksYoung ? 'Looks young: check age' : judge.leansFemale ? 'Looks female, making sure…' : 'Checking face…';
+          if (judge.looksYoung) tips.status = 'Looks young, but not clearly under age: not protected, not skipped. Check their age yourself';
           break;
         case 'skip':
-          status = 'Male: skipping…';
+          status = judge.decided.reason === 'young' ? 'Looks under age: skipping…' : 'Male: skipping…';
           statusKind = 'skip';
           break;
         default: {
-          const left = judge.idleRemaining(now, state.partnerSince, state.lastVoiceAt);
           const bp = judge.bodyProgress();
           if (bp.male > 0) {
-            status = `No face, but looks like a man (${bp.male}/${bp.needed})…`;
+            status = `Looks like a man (${bp.male}/${bp.needed})…`;
+            tips.status = `No face, but hair, clothes or body look like a man's: ${bp.male} of ${bp.needed} looks`;
             statusKind = 'skip';
-          } else if (left != null && canHear()) status = state.lastVoiceAt > -Infinity ? `No face, quiet now. Skipping in ${Math.ceil(left / 1000)} s unless one of you talks` : `No face, silent. Skipping in ${Math.ceil(left / 1000)} s unless they talk`;
+          } else if (counting) {
+            const s = Math.ceil(left / 1000);
+            status = `No face, ${talked ? 'quiet' : 'silent'}: skip in ${s} s`;
+            tips.status = talked ? `No face, quiet now. Skipping in ${s} s unless one of you talks` : `No face, silent. Skipping in ${s} s unless they talk`;
+          }
           else status = settings.voiceEnabled ? 'No face. Listening…' : 'No face. Waiting.';
         }
       }
     }
-    return { ...v, dot: 'on', faces, faceNote, voice: voiceText, status, statusKind };
+    return { ...v, dot: 'on', faces, faceNote, body, voice: voiceText, status, statusKind, tips };
   }
   const render = () => {
     if (!disposed && hud.mounted) hud.render(buildView());
@@ -426,15 +451,15 @@
   // ---------- spoken words ----------
   function wordView(id) {
     const st = spotter.status(id);
-    if (st === 'teaching') return { text: 'teaching…', button: 'Cancel' };
-    if (st === 'none') return { text: 'not set', button: 'Teach' };
-    const button = 'Change';
-    if (settings.wordEnabled === false) return { text: 'off', button };
-    if (st === 'listening') return { text: 'listening ✓', on: true, button };
-    if (st === 'blocked') return { text: 'click the page once', button };
-    if (st === 'loading') return { text: 'starting…', button };
-    if (st === 'error') return { text: 'microphone problem', button };
-    return { text: 'set ✓', button };
+    // mark: what follows "skip" / "pause" on the panel. text: the same in full, for the tooltip
+    if (st === 'teaching') return { mark: ': cancel', kind: 'warn', text: 'teaching…', click: 'cancel' };
+    if (st === 'none') return { mark: ': teach', text: 'not set', click: 'teach it' };
+    if (settings.wordEnabled === false) return { mark: ': off', text: 'off (switch in the popup)' };
+    if (st === 'listening') return { mark: ' ✓', kind: 'on', text: spotter.words[id].echo ? 'listening' : 'listening. Teach it once more: then it is heard much better from further away' };
+    if (st === 'blocked') return { mark: ': click page', kind: 'warn', text: 'click anywhere on the page once, then it listens' };
+    if (st === 'loading') return { mark: ' …', text: 'starting…' };
+    if (st === 'error') return { mark: ': no mic', kind: 'warn', text: 'microphone problem' };
+    return { mark: ' ✓', text: 'set' };
   }
   const WORD_MS = 600; // saying a word and hearing it takes longer than that
   /** You said your skip word: skip whoever is there (also someone protected: it's you deciding). */
@@ -470,6 +495,8 @@
     render();
   }
   spotter.onWord = (id) => (id === 'pause' ? wordPause() : wordSkip());
+  // (somebody who is, or may be, a woman: something that only sounds like your word must not end it)
+  spotter.careful = () => !!state.partnerKey && (judge.locked || judge.femaleConfirmed || judge.lookedFemale || judge.bodyFemale || judge.maybeFemaleVoice);
   spotter.init().then(render, (e) => console.warn('[GenderFilter] spoken words', e));
 
   // ---------- group chats ----------
@@ -638,14 +665,9 @@
     if (!d) return;
     if (d.action === 'keep') {
       count(encounters.classify('female'));
-      const msg =
-        d.reason === 'user'
-          ? 'Kept: this person won\'t be skipped automatically'
-          : d.reason === 'female-voice'
-            ? `Female voice (${Math.round(d.f0)} Hz): staying`
-            : 'Female: staying';
-      hud.flash(msg, 'keep', d.reason === 'user' ? 2500 : 2000);
-      if (d.reason !== 'user') callYou(d.reason);
+      // (the green strip on top says it; here only what your press has done)
+      if (d.reason === 'user') hud.flash('Kept: this person won\'t be skipped automatically', 'keep', 2500);
+      else callYou(d.reason);
       log('keep', d.reason);
       return;
     }
@@ -684,6 +706,8 @@
         ? `group chat (${d.people} people)`
         : d.reason === 'not-alone'
           ? `not alone (${d.people} people in their video)`
+        : d.reason === 'young'
+          ? 'looks under age'
         : d.reason === 'idle'
           ? `no face and silent for ${d.seconds} s`
           : d.reason === 'male-voice'
@@ -691,15 +715,15 @@
             : d.reason === 'male-body'
               ? `face hidden, hair/body looks male (${pct(d.confidence)})`
               : `male face (${pct(d.confidence)})`;
+    const short = { group: `group of ${d.people}`, 'not-alone': `not alone (${d.people})`, idle: `silent for ${d.seconds} s`, 'male-body': `male body (${pct(d.confidence)})` }[d.reason] || why;
     log('skip', JSON.stringify({ reason: d.reason, confidence: d.confidence, f0: d.f0, people: d.people }), r.how);
     if (r.ok) {
       if (!alarm.forSite) alarm.stop('gone');
       pressed(r, 'filter');
-      if (!state.again) addStat({ group: 'skippedGroup', 'not-alone': 'skippedGroup', idle: 'skippedIdle', 'male-voice': 'skippedVoice', 'male-body': 'skippedBody' }[d.reason] || 'skippedFace');
-      hud.flash(`Skipped: ${why}`, 'skip');
+      if (!state.again) addStat({ group: 'skippedGroup', 'not-alone': 'skippedGroup', idle: 'skippedIdle', 'male-voice': 'skippedVoice', 'male-body': 'skippedBody', young: 'skippedYoung' }[d.reason] || 'skippedFace');
       // only here, never for a manual skip: lit up = the filter did it; not lit = you or they did
       hud.markPress(r.el, r.rect, `Auto-skipped: ${why}`);
-      if (!state.again) chatEnded('filter', why);
+      if (!state.again) chatEnded('filter', why, short);
       state.skippedKey = state.partnerKey;
     } else {
       hud.flash(`Wanted to skip (${why}) but no Next button found. Open the extension popup → "Teach Next button".`, 'warn', 5000);
@@ -740,7 +764,7 @@
     hud.clearMark(); // this one is yours, not the filter's
     const r = skipper.skip(settings);
     if (r.ok && why) hud.markPress(r.el, r.rect, `Skipped: ${why}`);
-    hud.flash(r.ok ? (why ? `Skipped: ${why}` : `Skipped manually (${r.how})`) : 'No Next button found. Use "Teach Next button" in the popup.', r.ok ? 'info' : 'warn');
+    if (!r.ok) hud.flash('No Next button found. Use "Teach Next button" in the popup.', 'warn');
     if (r.ok) {
       state.pause = null; // it was for this person
       hud.hideNote();
@@ -927,6 +951,7 @@
         }
       }
       state.phase = 'active';
+      judge.ageCheck = canTellAge();
       checkUndecided();
       const early = performance.now() - state.lookFrom;
       if (!judge.locked && (early < 0 || (early < FIRST_LOOK_LATEST_MS && framesOf(remotes[0].video) < FIRST_LOOK_PICTURES))) {
@@ -944,9 +969,11 @@
         // into hers; the faces are looked at about twice a second, while you talk to her)
         const video = remotes[0].video;
         const split = settings.skipGroups && remotes.length === 1 && media.splitScreen(video);
-        if (!judge.keptByUser && remotes.length === 1 && (split || settings.onlyAlone !== false) && video.videoWidth) {
+        if (!judge.keptByUser && remotes.length === 1 && (split || settings.onlyAlone !== false || judge.ageOpen) && video.videoWidth) {
           delay = 500;
-          face.tiebreak = null; // (her gender is settled: only how many people there are matters now)
+          // (her gender is settled: only how many people there are matters now, and her age if she was
+          // protected without her face, or before the second model was there)
+          face.tiebreak = judge.ageOpen && bodyModelReady() ? bodyNet : null;
           const res = await face.analyze(video);
           if (state.partnerKey !== key || !filterOn() || !alive() || judge.decided) return;
           state.splitSeen = split && res && twoInOne(video, res) ? state.splitSeen + 1 : 0;
@@ -965,7 +992,8 @@
       // several people are in the video: they are skipped whoever they are (onlyAlone), and with
       // 3-5 faces the second looks made each check up to twice as slow.
       const crowd = settings.onlyAlone !== false && !judge.keptByUser && judge.people.length > 0 && judge.people[judge.people.length - 1] >= 2;
-      face.tiebreak = settings.faceTiebreak !== false && bodyModelReady() && !crowd ? bodyNet : null;
+      face.tiebreak = bodyModelReady() && !crowd ? bodyNet : null;
+      face.ageOnly = settings.faceTiebreak === false;
       // (with nobody's face in it, a still picture is a dark or empty room: nothing to wait for)
       if (remotes.length === 1 && remotes[0].video.videoWidth && samePictureAgain('face', remotes[0].video, key) && state.lastResult && state.lastResult.faces.length) {
         delay = 70;
@@ -1008,7 +1036,7 @@
       encounters.markSeen();
       if (debug) {
         const f = merged.faces.map(
-          (x) => `${x.gender[0]}${Math.round(x.prob * 100)}${x.pClip != null ? ` (face ${Math.round(x.pNet * 100)}%m, clip ${Math.round(x.pClip * 100)}%m)` : ''} s${Math.round(x.score * 100)} ${Math.round(x.width)}px`,
+          (x) => `${x.gender[0]}${Math.round(x.prob * 100)}${x.pClip != null ? ` (face ${Math.round(x.pNet * 100)}%m, clip ${Math.round(x.pClip * 100)}%m)` : ''}${x.young != null ? ` young ${x.young.toFixed(1)}` : ''} s${Math.round(x.score * 100)} ${Math.round(x.width)}px`,
         );
         log('frame', merged.dark ? 'dark' : f.join(' | ') || 'no face', `${Math.round(merged.ms)}ms`, `${analysed.length} video(s)`, `light ${merged.brightness}${merged.lowLight ? ' (boosted)' : ''}`);
       }
@@ -1026,7 +1054,7 @@
       if (settings.showBoxes) hud.drawBoxes(analysed, buildView().rule);
       else hud.clearBoxes();
       handleDecision(d);
-      if (!d && merged.faces.length && judge.maybeFemale) callYou('maybe');
+      if (!d && merged.faces.length && judge.maybeFemale) callYou(judge.looksYoung ? 'young' : 'maybe');
       // no face visible: does the body / clothing look male? (CLIP, a few times a second)
       if (!d && !judge.decided && !judge.locked && !judge.faceDecides(t) && !merged.dark) {
         const p = await bodyCheck(analysed[0].video);
@@ -1084,7 +1112,7 @@
   let bodyDisabled = false; // dropped after repeated GPU trouble (frees ~350 MB)
   /** Loads the body model in the background (the first time it's wanted); null until ready. */
   function bodyModelReady() {
-    if (!bodyNet || (settings.bodyCheck === false && settings.faceTiebreak === false) || bodyDisabled || !bodyNet.usable()) return false;
+    if (!bodyNet || bodyDisabled || !bodyNet.usable()) return false;
     if (bodyNet.ready) return true;
     if (performance.now() >= bodyRetryAt && bodyAttempts < 2) {
       bodyAttempts++;
@@ -1096,6 +1124,8 @@
     }
     return false;
   }
+  /** Can the second model tell whether somebody looks under age, now or as soon as it's loaded? (Nobody is protected before that.) */
+  const canTellAge = () => !!bodyNet && !bodyDisabled && bodyNet.usable() && face.usingModel === 'crga' && (bodyNet.ready ? !!(bodyNet.face && bodyNet.face.young) : !bodyNet.error);
   async function bodyCheck(video) {
     if (settings.bodyCheck === false || !bodyModelReady()) return null;
     const now = performance.now();
@@ -1325,7 +1355,7 @@
       paused: state.pause ? (state.pause.key ? 'for this person' : 'for the next person') : null,
       words: {
         // (nearestMiss: the closest sound so far that did not count)
-        ...Object.fromEntries(Object.entries(spotter.words).map(([id, w]) => [id, { state: spotter.status(id), ...(w && { threshold: w.threshold, nearestMiss: w.nearestMiss, heard: w.heard, heardAfterMs: w.afterMs }) }])),
+        ...Object.fromEntries(Object.entries(spotter.words).map(([id, w]) => [id, { state: spotter.status(id), ...(w && { ...(w.within != null && { needs: CRGA.word.limits(w.within, false), needsWithHer: CRGA.word.limits(w.within, true) }), withEcho: w.echo, nearestMiss: w.nearestMiss, heard: w.heard, heardAfterMs: w.afterMs }) }])),
         almost: spotter.almost(), // (a repeated entry here: your word is said, but not recognised)
         ms: Math.round(spotter.ms),
         error: [spotter.error, spotter.micError].filter(Boolean).map((e) => e.message || String(e)).join('; ') || null,

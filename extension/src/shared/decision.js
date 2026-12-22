@@ -17,6 +17,9 @@
  *  - Two or more people in the stranger's own video (friends on one sofa) => skip ("not alone"):
  *    the user only wants to talk to women on their own. Also when a friend joins later (with more
  *    evidence then). Setting onlyAlone.
+ *  - Looks like a child, boy or girl => skip ("looks under age"): Chatroulette is for adults, and to the
+ *    other checks a boy or girl often looks like a woman. Who looks young, but not clearly under age, is
+ *    neither skipped nor protected: you are called over to check their age.
  *  - You can press Keep (panel / Alt+Shift+K) at any time: that stranger is never auto-skipped.
  *  - Once a stranger is confirmed female (face or voice), they are never skipped automatically
  *    (lockAfterFemale, the default: the user skips by hand if a man shows up later).
@@ -97,6 +100,14 @@
     return kept.length;
   }
   const MAYBE_FEMALE_IDLE_MS = 30000;
+  // Looks under age? The second model's odds (> 0: more likely under 20 than not; training/child_head.py),
+  // averaged over the last `window` looks. From `skip` on, after `looks` of them: skipped, also when they
+  // were protected by their voice. A woman is only protected after `confirm` looks below `hold`; in between
+  // the user is called over to check. Photos of 1956 people that weren't used for fitting (node
+  // test/sim/young.mjs has the results): `skip` 97 % of the boys and 93 % of the girls aged 3-9, half of the
+  // 10- to 19-year-olds (the photos' age groups are no finer: 18 and 19 are among them), 2 % of the women
+  // aged 20-29 and none of the older ones; `hold` another 20 % of the 10-19 and 8 % of the 20-29.
+  const YOUNG = { looks: 4, confirm: 3, window: 8, skip: 0.5, hold: -0.75 };
   /** How male the faces in these frames look on average (0-1; averaged as odds). */
   const averageMale = (frames) => {
     const p = (x) => Math.min(0.999, Math.max(0.001, x));
@@ -155,7 +166,24 @@
       this.womanHistory = []; // P(woman) of the same checks
       this.voiceHeld = null; // a male voice that didn't count, because they look like a woman
       this.lastBody = null;
+      this.youngLooks = []; // how young they look, per frame the second model has looked at
       this.decided = null; // the skip decision, once made
+    }
+
+    /** How young they look on average (see YOUNG); -Infinity: not looked at yet. */
+    get youngScore() {
+      const l = this.youngLooks;
+      return l.length ? l.reduce((a, b) => a + b, 0) / l.length : -Infinity;
+    }
+    /** Still to be found out whether they look under age? (`ageCheck`: the second model is there or on its way, set by main.js) */
+    get ageOpen() {
+      if (!this.ageCheck || this.keptByUser) return false;
+      const n = this.youngLooks.length;
+      return n < YOUNG.confirm || (n < YOUNG.window && this.youngScore >= YOUNG.hold);
+    }
+    /** They look young, but not clearly under age: their age is for you to check. */
+    get looksYoung() {
+      return this.youngLooks.length >= YOUNG.looks && this.youngScore >= YOUNG.hold;
     }
 
     /** Detection score a face needs (lower in dim pictures, where real faces score lower). */
@@ -226,6 +254,14 @@
       if (!usable.length) return null;
 
       this.lastFaceAt = now;
+      const young = usable.map((f) => f.young).filter((y) => y != null);
+      if (young.length && !this.keptByUser) {
+        this.youngLooks = [...this.youngLooks, Math.max(...young)].slice(-YOUNG.window);
+        if (this.youngLooks.length >= YOUNG.looks && this.youngScore >= YOUNG.skip) {
+          this.decided = { action: 'skip', reason: 'young' };
+          return this.decided;
+        }
+      }
       const scores = usable.map(maleScore);
       const faint = usable.every((f) => f.score < GHOST.maxScore) && scores.every((sc) => sc >= GHOST.minMale);
       this.faintFaces = faint ? this.faintFaces + 1 : 0;
@@ -280,7 +316,8 @@
         const run = (n, ok) => this.history.length >= n && this.history.slice(-n).every(ok);
         const mixed = this.history.slice(-FEMALE_CONFIRM.noMaleWithin).some((f) => f.maleScore >= this.s.maleThreshold);
         const n = Math.max(this.rule.needed, FEMALE_CONFIRM.frames);
-        if (!mixed && this.alone() && (run(n, (f) => f.female && f.sure) || run(FEMALE_CONFIRM.slowFrames, (f) => f.female))) {
+        const adult = !this.ageCheck || (this.youngLooks.length >= YOUNG.confirm && this.youngScore < YOUNG.hold);
+        if (!mixed && adult && this.alone() && (run(n, (f) => f.female && f.sure) || run(FEMALE_CONFIRM.slowFrames, (f) => f.female))) {
           this.femaleConfirmed = true;
           this.femaleBy = 'face';
           return { action: 'keep', reason: 'female-face' };

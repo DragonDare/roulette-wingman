@@ -64,7 +64,7 @@ clip_hidden.json
   output for FairFace photos (Karkkainen & Joo, WACV 2021, CC BY 4.0) and Myntra product photos
   (Fashion Product Images dataset). It contains no pictures.
 
-kws_encoder.onnx / kws_feat.bin / kws_speech.bin (skip word; is the stranger talking)
+kws_encoder.onnx / kws_feat.bin / kws_common.bin / kws_speech.bin (skip word; is the stranger talking)
   Encoder of the keyword-spotting model sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01
   (k2-fsa / Next-gen Kaldi): https://github.com/k2-fsa/sherpa-onnx
   Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file
@@ -74,9 +74,9 @@ kws_encoder.onnx / kws_feat.bin / kws_speech.bin (skip word; is the stranger tal
   License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
   either express or implied.
   The encoder is unchanged (file renamed). kws_speech.bin is the model's last layer (the "joiner",
-  rounded to 8 bits) with its decoder's output for an empty context. kws_feat.bin was made by training/skip_word from this
+  rounded to 8 bits) with its decoder's output for an empty context. kws_feat.bin and kws_common.bin were made by training/skip_word from this
   model's output on LibriSpeech (Panayotov et al., 2015, CC BY 4.0) and FLEURS Hindi (Conneau et
-  al., 2022, CC BY 4.0); it holds numbers computed from that speech, not the recordings.
+  al., 2022, CC BY 4.0); they hold numbers computed from that speech, not the recordings.
 
 ort.wasm.min.js (in lib/) / ort-wasm-simd-threaded.mjs / ort-wasm-simd-threaded.wasm
   ONNX Runtime Web 1.31.1: https://github.com/microsoft/onnxruntime

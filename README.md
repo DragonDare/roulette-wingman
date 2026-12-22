@@ -35,7 +35,8 @@ Keep the `GenderFilter` folder where it is, and leave *Developer mode* on: Chrom
 
 - **You can look away.** When a woman is on screen, it chimes and the page pulses green, until you say something or move the mouse. Amber means it needs you, for example because the site is asking something.
 - **Keep** on the panel: this person is never skipped. **Pause**: leaves this person alone, and goes on by itself with the next one.
-- **Skip word and pause word** (optional): press **Teach** on the panel and say a word of your own three times, one you never say otherwise. From then on, saying it skips or pauses, without your hands. With headphones, or the stranger not too loud, it hears you best.
+- **The panel**: green strip = they stay, red = being skipped. Below it: the face, the voice, who ended the last chat, and your spoken words. Point at anything for more. Drag it where it isn't in the way; **–** makes it a small bar.
+- **Skip word and pause word** (optional): press **skip: teach** or **pause: teach** on the panel and say a word of your own three times, one you never say otherwise. From then on, saying it skips or pauses, without your hands. You don't have to sit close. If it misses you, say it again right away. With headphones, or the stranger not too loud, it hears you best.
 - After every chat a label says who ended it: *Filter skipped them*, *You skipped them* or *They skipped you*.
 - Everything can be switched on or off in the popup (the extension's icon).
 - **Something wrong?** Popup → **Copy diagnostics**, soon after it happened, and send the text to whoever gave you this. It is plain text: readings, settings and what the page's buttons and videos look like to the extension. No pictures, no sound.
@@ -52,6 +53,7 @@ Turn updates off:
 ## Good to know
 
 - It makes mistakes, in both directions: it goes by looks and voice only. Press **Keep** on the panel for someone it should never skip.
+- **Children:** Chatroulette is for adults. Somebody who looks like a child is skipped, and *Looks young: check their age* means it isn't sure. It misses many teenagers: if somebody could be under 18, skip them yourself.
 - Your microphone is used to hear your two words and whether you are talking, on your computer only. No sound is kept, just a few numbers describing your words.
 - Chatroulette's rules may forbid tools like this; using it is your own decision.
 - Licences of the models and libraries inside: `extension/models/THIRD_PARTY_NOTICES.txt`.
