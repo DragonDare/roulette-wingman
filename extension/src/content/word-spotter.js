@@ -140,6 +140,9 @@
   let onTalk = null; // you are talking (while the alert is on)
   let talkDetector = null;
   let youDetector = null; // the same, all the time the microphone is open (youTalkedAt)
+  // While the stranger talks, your words are looked for in this instead: your microphone without their voice
+  const clear = CRGA.ClearMic && new CRGA.ClearMic((sound) => onSound === hear && clear.active && hear(sound));
+  sp.clear = clear;
   async function openMic(ask) {
     if (mic) return mic;
     if (opening) return opening;
@@ -167,7 +170,8 @@
           lastBlockAt = performance.now();
           if (youDetector.push(e.data)) sp.youTalkedAt = performance.now();
           if (onTalk && talkDetector.push(e.data)) onTalk();
-          if (onSound) onSound(e.data);
+          if (clear) clear.heard(e.data);
+          if (onSound && !(clear && clear.active && onSound === hear)) onSound(e.data);
         };
         const source = ctx.createMediaStreamSource(stream);
         source.connect(node);
@@ -193,6 +197,7 @@
     if (!mic) return;
     const { node, stream, source, ctx } = mic;
     mic = null;
+    if (clear) clear.close();
     node.port.onmessage = null;
     node.port.postMessage('stop');
     source.disconnect();
@@ -245,6 +250,9 @@
   const WAIT = 8;
   const RIVAL = 1.15;
   const CLEAR = 1.3;
+  // While they talk, a word only counts if it was you who talked: this much louder (dB, for 0.3 s of the last
+  // second) than what is left of their voice in your microphone. (Else that rest was taken for the word twice an hour.)
+  const YOU = 3;
   const AGAIN = [0.6, 6]; // s between two times you say it, for the second to count as "again"
   let listener = null;
   let matchers = null; // [{ id, word, m: WordMatcher, before, nearly }], one per taught word (nearly: { at, cost } of the last sound that nearly was it)
@@ -258,6 +266,7 @@
   let lastLoudAt = 0;
   let noise = QUIET;
   let mutedUntil = 0; // right after a word was heard
+  let mine = []; // the last second: { at, you } of each piece of sound without their voice (clear-mic.js)
   let rest = 0; // feature frames still to ignore after a word was heard: the rest of it
   const rms = (x) => {
     let s = 0;
@@ -269,6 +278,8 @@
     const level = rms(block);
     const dt = block.length / W.RATE;
     block.at = clock += dt;
+    if (block.you) mine.push(block);
+    while (mine.length && mine[0].at < clock - 6) mine.shift();
     if (level < noise) noise = Math.max(1e-4, level);
     else noise *= 1 + 0.05 * dt;
     const loud = level > Math.max(QUIET, noise * 3);
@@ -312,6 +323,14 @@
   }
   /** Could it still be another one of your words? @param half (matcher) => how what was said so far fits it */
   const rival = (hit, half) => matchers.some((x) => x !== hit && half(x.m) / x.needs <= RIVAL * hit.fit);
+  /** Was it you who talked in the second before `at`? (null: Chrome's sound, their voice is not in there) */
+  function wasYou(at) {
+    const steps = mine.filter((x) => x.at > at - 1 && x.at <= at).flatMap((x) => x.you);
+    if (steps.length < 32) return null; // (mostly Chrome's: they have only just begun)
+    let best = -Infinity;
+    for (let i = 0; i + 19 <= steps.length; i++) best = Math.max(best, steps.slice(i, i + 19).reduce((a, b) => a + b) / 19);
+    return best;
+  }
   /** One more frame: is one of your words over, and which one? */
   function decide(f, at) {
     const hit = fitting((m) => m.push(f), at);
@@ -360,7 +379,11 @@
       x.fit = x.cost / x.needs;
       if (x.fit <= 1 && (!hit || x.fit < hit.fit)) hit = x;
     }
-    return hit && performance.now() > mutedUntil ? hit : null;
+    if (!hit || performance.now() <= mutedUntil) return null;
+    const you = wasYou(at);
+    if (you === null || you >= YOU) return hit;
+    log(`${WORDS[hit.id].name}: sounded like it, but that was them`, hit.fit.toFixed(2), `${you.toFixed(1)} dB`);
+    return null;
   }
 
   async function work() {
@@ -429,6 +452,7 @@
       return;
     }
     if (on && matchers) checkMic(now);
+    if (clear && mic && matchers) clear.follow(mic, on && CRGA.voice ? CRGA.voice.track : null);
     if (!on || matchers || starting || now < retryAt) return;
     starting = true;
     (async () => {
@@ -462,6 +486,7 @@
     recent = [];
     talking = false;
     noise = QUIET;
+    mine = [];
     onSound = hear;
     log(`listening for your ${matchers.map((x) => WORDS[x.id].name).join(' and ')}`);
   }

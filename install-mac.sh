@@ -28,11 +28,18 @@ cat > "$PLIST" <<PL
 </dict></plist>
 PL
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
-launchctl bootstrap "gui/$(id -u)" "$PLIST"
+# (installed before: macOS needs a moment to let go of the old one, and says "Input/output error" until then)
+ON=""
+for wait in 0 1 2 4; do
+  sleep "$wait"
+  if launchctl bootstrap "gui/$(id -u)" "$PLIST" 2>/dev/null; then ON=1; break; fi
+done
+if [[ -n "$ON" ]]; then echo "Downloaded, and it will update itself from now on."
+else echo "Downloaded. The automatic updates could not be turned on: run the same line again later, or get updates by hand with  bash $DIR/update.sh"; fi
 
 cat <<DONE
 
-Downloaded, and it will update itself from now on. One last step in Chrome:
+One last step in Chrome:
   1. Open  chrome://extensions
   2. Turn on "Developer mode" (top right)
   3. Click "Load unpacked" and choose this folder:  $DIR/extension

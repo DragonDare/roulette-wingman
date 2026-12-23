@@ -1373,6 +1373,7 @@
         // (nearestMiss: the closest sound so far that did not count)
         ...Object.fromEntries(Object.entries(spotter.words).map(([id, w]) => [id, { state: spotter.status(id), ...(w && { ...(w.within != null && { needs: CRGA.word.limits(w.within, false), needsWithHer: CRGA.word.limits(w.within, true) }), withEcho: w.echo, nearestMiss: w.nearestMiss, heard: w.heard, heardAfterMs: w.afterMs }) }])),
         almost: spotter.almost(), // (a repeated entry here: your word is said, but not recognised)
+        whileTheyTalk: spotter.clear ? spotter.clear.status() : null, // (your microphone without their voice: clear-mic.js)
         ms: Math.round(spotter.ms),
         error: [spotter.error, spotter.micError].filter(Boolean).map((e) => e.message || String(e)).join('; ') || null,
       },
