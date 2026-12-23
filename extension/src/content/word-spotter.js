@@ -36,6 +36,9 @@
       const spec = await (await fetch(url('kws.json'))).json();
       const [model, feat, known] = await Promise.all([spec.model, 'kws_feat.bin', 'kws_common.bin'].map((f) => fetch(url(f)).then((r) => r.arrayBuffer())));
       ORT.env.wasm.numThreads = 1;
+      // It would wait for messages from other threads. There are none, and the wait keeps its memory (50 MB) for as long
+      // as the page is open, also when an update has taken over. (This is the extension's own Atomics, not the page's)
+      delete Atomics.waitAsync;
       ORT.env.logLevel = 'error';
       ORT.env.wasm.wasmPaths = { mjs: url('ort-wasm-simd-threaded.mjs'), wasm: url('ort-wasm-simd-threaded.wasm') };
       const session = await ORT.InferenceSession.create(new Uint8Array(model), { executionProviders: ['wasm'] });

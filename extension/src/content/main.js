@@ -1224,6 +1224,15 @@
     }, 3000);
   }
 
+  function forgetExtension() {
+    try {
+      chrome.storage.onChanged.removeListener(onStored);
+      chrome.runtime.onMessage.removeListener(onMsg);
+    } catch (_) {
+      /* the extension was reloaded or removed: they are gone already */
+    }
+  }
+
   function dispose() {
     if (disposed) return;
     disposed = true;
@@ -1231,7 +1240,9 @@
     window.removeEventListener('pointerdown', onYourInput, true);
     window.removeEventListener('keydown', onYourInput, true);
     clearTimeout(tickTimer);
-    media.state.onRemote = null;
+    // (one listener left behind keeps this whole version in memory, ~90 MB, until the page is reloaded)
+    media.dispose();
+    forgetExtension();
     clearInterval(voiceTimer);
     clearInterval(updateTimer);
     clearTimeout(statsTimer);
@@ -1256,7 +1267,7 @@
   cleanup = dispose;
 
   // ---------- settings / storage sync ----------
-  chrome.storage.onChanged.addListener((changes, area) => {
+  const onStored = (changes, area) => {
     if (disposed) return;
     if (area === 'sync' && changes.settings) {
       const prevEnabled = settings.enabled;
@@ -1298,7 +1309,8 @@
       skipper.reload();
       skipper.cancelTeach();
     }
-  });
+  };
+  chrome.storage.onChanged.addListener(onStored);
 
   // ---------- messages from the popup ----------
   // The different ways the page has looked so far (which videos, how big; no pictures), for "Copy
@@ -1397,7 +1409,7 @@
     };
   }
 
-  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  const onMsg = (msg, _sender, sendResponse) => {
     if (disposed || !msg || typeof msg.type !== 'string' || !msg.type.startsWith('crga-')) return false;
     const hasVideo = state.remotes.length > 0;
     if (!isTop && !hasVideo && msg.type !== 'crga-teach') return false; // let the frame with the video answer
@@ -1491,7 +1503,8 @@
       return false;
     }
     return false;
-  });
+  };
+  chrome.runtime.onMessage.addListener(onMsg);
 
   log('loaded', BUILD ? `build ${BUILD}` : '', 'in', isTop ? 'top frame' : 'sub-frame', location.href);
   faceTick();

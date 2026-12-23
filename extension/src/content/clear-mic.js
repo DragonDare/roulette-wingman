@@ -86,9 +86,11 @@
 
     sound({ mic, far }) {
       const now = performance.now();
-      this.blockAt = now;
-      if (rms(far) > THEY_TALK) this.theyTalkedAt = now;
       const level = rms(mic);
+      const theirs = rms(far);
+      if (!Number.isFinite(level + theirs)) return; // (a broken piece of sound would stay in the filter for good)
+      this.blockAt = now;
+      if (theirs > THEY_TALK) this.theyTalkedAt = now;
       this.ours = 0.8 * this.ours + 0.2 * level * level;
       // equally loud as Chrome's: compared while you talk and they don't
       if (now - this.theyTalkedAt > AFTER_MS && this.chromes > QUIET[0] && this.ours > QUIET[1]) {

@@ -10,7 +10,7 @@
   const CRGA = (globalThis.CRGA = globalThis.CRGA || {});
   const state = { localIds: new Set(), remoteIds: new Set(), remoteGen: 0, mic: null, onRemote: null }; // onRemote(): a stranger's track has just arrived
 
-  window.addEventListener('message', (e) => {
+  const onPage = (e) => {
     if (e.source !== window || !e.data || e.data.__crga !== 'page') return;
     const d = e.data;
     (d.localIds || []).forEach((id) => state.localIds.add(id));
@@ -21,7 +21,8 @@
     }
     if (typeof d.mic === 'string') state.mic = d.mic;
     if (typeof d.gen === 'number') state.remoteGen = Math.max(state.remoteGen, d.gen);
-  });
+  };
+  window.addEventListener('message', onPage);
   window.postMessage({ __crga: 'iso', type: 'sync' }, '*');
 
   const isStream = (o) => !!o && typeof o.getVideoTracks === 'function' && typeof o.getAudioTracks === 'function';
@@ -253,5 +254,11 @@
     return null;
   }
 
-  CRGA.media = { state, layout, signature, splitScreen, micId, findRemoteVideo, findRemoteVideos, findRemoteAudioTrack, isLocalTrack, collect, describe };
+  /** An updated version takes over. */
+  function dispose() {
+    state.onRemote = null;
+    window.removeEventListener('message', onPage);
+  }
+
+  CRGA.media = { dispose, state, layout, signature, splitScreen, micId, findRemoteVideo, findRemoteVideos, findRemoteAudioTrack, isLocalTrack, collect, describe };
 })();
