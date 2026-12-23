@@ -74,7 +74,13 @@
   // most `hz` over at least `seconds` of voice. Talks by 20 women and 20 men (LibriSpeech): that is so for
   // none of the women (the usual rule: 3 %) and 64 % of the men (92 %), who go ~7 s later.
   // The body check sees a woman in 42-85 % of the women with a hidden face and in 0-4 % of the men.
-  const VOICE_AGAINST_LOOKS = { hz: 140, seconds: 1.5 };
+  // When the voice model decides (voice-net.js), it must be surer than usual (`z`), and the pitch must not be
+  // high: true for none of 800 women and 46 % of the men (the pitch alone: 0.6 and 38 %; test/sim/voice.mjs).
+  const VOICE_AGAINST_LOOKS = { hz: 140, seconds: 1.5, model: { z: 4, hz: 165 } };
+  const maleAgainstLooks = (v) => {
+    const { hz, seconds, model } = VOICE_AGAINST_LOOKS;
+    return v.voicedSeconds >= seconds && v.f0 > 0 && (v.z == null ? v.f0 <= hz : v.z >= model.z && v.f0 <= model.hz);
+  };
   // Not alone: in `needed` of the last `window` analysed frames, 2+ people in the same video (as soon
   // as there are `needed` such frames: no waiting for the rest of the window). Once she is confirmed
   // and you are talking, a friend joining must stay longer (lockedWindow, frames every ~0.5 s then: ~3 s).
@@ -354,12 +360,12 @@
     }
 
     /**
-     * Feed a voice verdict from VoiceGenderEstimator.
+     * Feed a voice verdict: from the voice model (CRGA.voiceSays) or, without it, VoiceGenderEstimator.
      * @returns null | {action:'skip', reason:'male-voice'} | {action:'keep', reason:'female-voice'}
      */
     addVoiceVerdict(verdict, now) {
       if (!this.shouldListenToVoice(now)) return null;
-      if (verdict.gender === 'male' && (this.lookedFemale || this.bodyFemale) && !(verdict.f0 <= VOICE_AGAINST_LOOKS.hz && verdict.voicedSeconds >= VOICE_AGAINST_LOOKS.seconds)) {
+      if (verdict.gender === 'male' && (this.lookedFemale || this.bodyFemale) && !maleAgainstLooks(verdict)) {
         this.voiceHeld = verdict; // keep listening: more of it, or a female voice, decides
         return null;
       }

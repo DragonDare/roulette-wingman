@@ -78,6 +78,12 @@ kws_encoder.onnx / kws_feat.bin / kws_common.bin / kws_speech.bin (skip word; is
   model's output on LibriSpeech (Panayotov et al., 2015, CC BY 4.0) and FLEURS Hindi (Conneau et
   al., 2022, CC BY 4.0); they hold numbers computed from that speech, not the recordings.
 
+voice_net.bin (man or woman, by voice)
+  Made by training/voice from recordings of LibriSpeech (Panayotov et al., 2015, CC BY 4.0) and FLEURS
+  (Conneau et al., 2022, CC BY 4.0; twelve languages of India and Pakistan), and from computer voices of the
+  Piper project (https://github.com/rhasspy/piper, trained on LibriTTS-R and VCTK, both CC BY 4.0). It holds
+  the numbers of a small model, not the recordings.
+
 ort.wasm.min.js (in lib/) / ort-wasm-simd-threaded.mjs / ort-wasm-simd-threaded.wasm
   ONNX Runtime Web 1.31.1: https://github.com/microsoft/onnxruntime
 

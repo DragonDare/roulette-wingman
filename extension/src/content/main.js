@@ -167,8 +167,8 @@
     if (judge.bodyHistory.length) c.body = judge.bodyHistory.map(n);
     if (state.lastVoiceAt > -Infinity) c.talked = `${Math.round((performance.now() - state.lastVoiceAt) / 1000)} s before the end${ear.heardAt > state.partnerSince ? '' : ' (pitch only)'}`;
     if (groups.since != null) c.groupAfterMs = Math.round(performance.now() - groups.since); // since their second video came
-    if (judge.voiceVerdict) c.voice = `${judge.voiceVerdict.gender} ${Math.round(judge.voiceVerdict.f0)} Hz`;
-    if (judge.voiceHeld) c.voiceHeld = `male ${Math.round(judge.voiceHeld.f0)} Hz, but looked female (${judge.lookedFemale ? 'face' : 'hair/body'})`;
+    if (judge.voiceVerdict) c.voice = `${judge.voiceVerdict.gender}${hz(judge.voiceVerdict)}${judge.voiceVerdict.z ? `, model ${judge.voiceVerdict.z.toFixed(1)}` : ' (pitch only)'}`;
+    if (judge.voiceHeld) c.voiceHeld = `male${hz(judge.voiceHeld)}, but looked female (${judge.lookedFemale ? 'face' : 'hair/body'})`;
     remember(c);
   }
   function remember(c) {
@@ -323,11 +323,11 @@
     let voiceText;
     const vs = voice.status();
     if (!settings.voiceEnabled) voiceText = 'off';
-    else if (judge.voiceVerdict) voiceText = `${judge.voiceVerdict.gender}, ${Math.round(judge.voiceVerdict.f0)} Hz`;
+    else if (judge.voiceVerdict) voiceText = `${judge.voiceVerdict.gender}${hz(judge.voiceVerdict)}`;
     else if (judge.femaleBy === 'face' || judge.faceVisible(now)) voiceText = 'not needed, face seen';
     else if (judge.voiceHeld) {
-      voiceText = `${Math.round(judge.voiceHeld.f0)} Hz, looks female`;
-      tips.voice = `${Math.round(judge.voiceHeld.f0)} Hz sounds male, but they look female: listening on`;
+      voiceText = 'male? Looks female';
+      tips.voice = `The voice sounds male${hz(judge.voiceHeld)}, but they look female: listening on`;
     } else if (vs === 'no-audio') voiceText = 'no sound from them';
     else if (vs === 'blocked') {
       voiceText = 'click the page once';
@@ -402,6 +402,7 @@
     if (judge.decided) judge.reset(); // (a skip that was waiting for its turn)
     if (here) state.alerted = true; // you are with them already
     estimator.resetUtterance();
+    ear.forget();
     state.lastResult = null;
     groups.reset();
     state.splitSeen = 0;
@@ -642,7 +643,7 @@
     state.lastVoiceAt = -Infinity;
     state.skippedKey = null;
     judge.reset();
-    estimator.reset();
+    forgetVoice();
     if (lock) judge.restoreLock(lock);
     if (carried && carried.key === key && carried.lock) {
       judge.restoreLock(carried.lock);
@@ -711,7 +712,7 @@
         : d.reason === 'idle'
           ? `no face and silent for ${d.seconds} s`
           : d.reason === 'male-voice'
-            ? `male voice (${Math.round(d.f0)} Hz)`
+            ? `male voice${hz(d)}`
             : d.reason === 'male-body'
               ? `face hidden, hair/body looks male (${pct(d.confidence)})`
               : `male face (${pct(d.confidence)})`;
@@ -734,7 +735,7 @@
     groups.reset();
     state.splitSeen = 0;
     judge.reset();
-    estimator.reset();
+    forgetVoice();
     state.lastResult = null;
     hud.clearBoxes();
     render();
@@ -777,7 +778,7 @@
       groups.reset();
       state.splitSeen = 0;
       judge.reset();
-      estimator.reset();
+      forgetVoice();
       state.lastResult = null;
       hud.clearBoxes();
     }
@@ -1141,6 +1142,14 @@
   }
 
   // ---------- voice loop (only while no face is visible) ----------
+  /** " 130 Hz", if the pitch is known */
+  function hz(v) {
+    return v.f0 ? ` ${Math.round(v.f0)} Hz` : '';
+  }
+  function forgetVoice() {
+    estimator.reset();
+    ear.forget();
+  }
   let lastVoiceTick = performance.now();
   let aliveCheck = 0;
   const voiceTimer = setInterval(() => {
@@ -1159,14 +1168,21 @@
     const soon = judge.framesAnalyzed < 2 && !judge.faceVisible(now) && !judge.locked && !judge.decided;
     if (!listen && !soon) {
       if (estimator.heardSome) estimator.resetUtterance(); // only voice heard while no face counts
+      ear.forget();
       return;
     }
     const frame = voice.read();
     if (!frame) return;
     const talkBefore = estimator.talkSeconds;
-    const verdict = estimator.push(frame.samples, frame.sampleRate, dt);
+    let verdict = estimator.push(frame.samples, frame.sampleRate, dt);
     if (estimator.pitched) theyTalkedAt = now;
-    if (estimator.maybeFemale) judge.maybeFemaleVoice = true;
+    if (ear.voice && ear.working()) {
+      // the voice model hears more than the pitch: it decides (the limit in the popup moves it a little)
+      const lean = (settings.voiceThresholdHz - CRGA.DEFAULT_SETTINGS.voiceThresholdHz) / 10;
+      verdict = CRGA.voiceSays(ear.voice, { f0: estimator.medianF0(), lean });
+      judge.maybeFemaleVoice = CRGA.maybeWoman(ear.voice, lean);
+    } else if (ear.coming()) verdict = null; // (in a moment)
+    else if (estimator.maybeFemale) judge.maybeFemaleVoice = true;
     // they are talking: not idle
     state.lastVoiceAt = CRGA.talkedAt(state.lastVoiceAt, now, estimator.talkSeconds > talkBefore, { working: ear.working(), since: ear.since, heardAt: ear.heardAt }, state.partnerSince);
     // your turn: they are listening, not gone (heard only while the microphone is open for your
@@ -1260,7 +1276,7 @@
       if (prevEnabled !== settings.enabled) {
         hud.flash(settings.enabled ? 'Filter ON' : 'Filter off until you turn it on again', 'info', 1500);
         judge.reset();
-        estimator.reset();
+        forgetVoice();
         state.partnerSince = performance.now();
       }
       if (shortcut) togglePause();

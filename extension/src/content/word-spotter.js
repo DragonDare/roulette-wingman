@@ -201,8 +201,12 @@
     setTimeout(() => !mic && !opening && micCtx && micCtx.ctx === ctx && ctx.suspend().catch(() => {}), 200);
   }
   function dropCtx() {
-    if (micCtx) micCtx.ctx.close().catch(() => {});
+    if (!micCtx) return;
+    const { ctx } = micCtx;
     micCtx = null;
+    // (put to sleep, not closed: Chrome never frees the listeners of a closed one, and after an update of the
+    // extension they would keep the whole old version in memory. First the worklet has to hear the "stop")
+    setTimeout(() => ctx.suspend().catch(() => {}), 300);
   }
   /** The microphone is gone (headphones disconnected, the computer slept): open whichever there is now. */
   function lostMic(why) {

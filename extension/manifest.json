@@ -73,6 +73,7 @@
         "src/shared/pitch.js",
         "src/shared/encounters.js",
         "src/shared/word.js",
+        "src/shared/voice-net.js",
         "src/shared/pictures.js",
         "src/content/media-finder.js",
         "src/content/gl-compile.js",

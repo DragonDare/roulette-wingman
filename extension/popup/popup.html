@@ -75,8 +75,8 @@
         <label class="switch"><input type="checkbox" id="voiceEnabled" /><span></span></label>
       </div>
       <p class="hint">First voice male → skip. Female → stay. No face and silent for 5 s (12 s once they have talked) → skip (if turned on above).</p>
-      <label class="row">
-        <span>Male / female pitch boundary</span>
+      <label class="row" title="The voice model decides, by the sound of the voice and its pitch. Further right: it says “man” sooner. Further left: it says “woman” sooner.">
+        <span>Male / female voice boundary</span>
         <output id="voiceThresholdOut"></output>
       </label>
       <input type="range" id="voiceThresholdHz" min="145" max="185" step="5" />
