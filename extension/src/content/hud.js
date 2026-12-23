@@ -11,7 +11,8 @@
     .panel {
       --text: #eef1f7; --muted: #a7b0c2; --male: #ff9a9f; --female: #6fe3a1; --unsure: #ffcf70; --line: rgba(255,255,255,0.1);
       position: fixed; z-index: 2147483646; left: 12px; bottom: 12px; width: 210px; overflow: hidden; cursor: move; user-select: none;
-      font: 500 10.5px/14px ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--text);
+      /* (on a Mac: its system font is so wide at this size that the last numbers were cut off) */
+      font: 500 10.5px/14px "Helvetica Neue", ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif; color: var(--text);
       background: rgba(19, 22, 32, 0.86); border-radius: 9px; box-shadow: 0 0 0 1px var(--line), 0 3px 12px rgba(0,0,0,0.35); backdrop-filter: blur(8px);
       font-variant-numeric: tabular-nums;
     }

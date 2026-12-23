@@ -40,7 +40,7 @@ output { color: var(--text); font-variant-numeric: tabular-nums; font-weight: 60
 .tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
 .tiles div { background: var(--panel); border-radius: 10px; padding: 8px; text-align: center; }
 .tiles b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; }
-.tiles span { font-size: 11px; color: var(--muted); }
+.tiles span { font-size: 11px; color: var(--muted); white-space: nowrap; margin: 0 -6px; }
 .tiles .m b { color: #fca5a5; }
 .tiles .f b { color: #86efac; }
 .tiles .u b { color: #cbd5e1; }
