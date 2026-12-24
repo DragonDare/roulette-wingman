@@ -8,9 +8,13 @@
  *   CRGA.spotter.onWord = (id) => ...       you said it ('skip' | 'pause')
  *   CRGA.spotter.want(true | false)         call regularly: should it be listening?
  *   CRGA.spotter.careful = () => bool       somebody is on screen who must not be skipped by mistake
+ *   CRGA.spotter.chatting = (ago) => bool   were you talking with them, until `ago` s ago (when the word began)? An everyday
+ *                                           phrase must be said twice in a row then, and whenever careful()
+ *   CRGA.spotter.onOnce = (id) => ...       ... and has been said once
  *   CRGA.spotter.teach({ id, say })         asks for the word three times, then tests it
  *   CRGA.spotter.talk(() => ...)            calls back while you talk, whatever you say (null: stop)
  *   CRGA.spotter.youTalkedAt                when you last talked (while it is listening for a word)
+ *   CRGA.spotter.talkedMs(ago)              for how long you had talked, all together, until `ago` s ago
  */
 (function () {
   const CRGA = (globalThis.CRGA = globalThis.CRGA || {});
@@ -21,7 +25,7 @@
   const WORDS = { skip: { key: 'skipWord', name: 'skip word' }, pause: { key: 'pauseWord', name: 'pause word' } };
   const IDS = Object.keys(WORDS);
   // words: per id { at, templates, echo, nearest, within, nearestMiss, heard } or null; teaching: the id being taught, or null
-  const sp = { WORDS, onWord: null, careful: null, words: { skip: null, pause: null }, error: null, micError: null, teaching: null, youTalkedAt: -Infinity, ms: 0 };
+  const sp = { WORDS, onWord: null, onOnce: null, careful: null, chatting: null, words: { skip: null, pause: null }, error: null, micError: null, teaching: null, youTalkedAt: -Infinity, youTalkedMs: 0, ms: 0 };
   const anyWord = () => IDS.some((id) => sp.words[id]);
   let disposed = false;
 
@@ -142,6 +146,8 @@
   let lastBlockAt = 0; // when the microphone last delivered sound
   let onTalk = null; // you are talking (while the alert is on)
   let talkDetector = null;
+  const talked = []; // the last 10 s of what youTalkedMs adds up: { at, ms }
+  sp.talkedMs = (ago = 0) => sp.youTalkedMs - talked.reduce((s, x) => s + (x.at > performance.now() - 1000 * ago ? x.ms : 0), 0);
   let youDetector = null; // the same, all the time the microphone is open (youTalkedAt)
   // While the stranger talks, your words are looked for in this instead: your microphone without their voice
   const clear = CRGA.ClearMic && new CRGA.ClearMic((sound) => onSound === hear && clear.active && hear(sound));
@@ -171,7 +177,12 @@
         lastBlockAt = performance.now();
         node.port.onmessage = (e) => {
           lastBlockAt = performance.now();
-          if (youDetector.push(e.data)) sp.youTalkedAt = performance.now();
+          if (youDetector.push(e.data)) {
+            sp.youTalkedAt = performance.now();
+            sp.youTalkedMs += (1000 * e.data.length) / W.RATE;
+            talked.push({ at: sp.youTalkedAt, ms: (1000 * e.data.length) / W.RATE });
+            while (talked[0].at < sp.youTalkedAt - 10000) talked.shift();
+          }
           if (onTalk && talkDetector.push(e.data)) onTalk();
           if (clear) clear.heard(e.data);
           if (onSound && !(clear && clear.active && onSound === hear)) onSound(e.data);
@@ -257,6 +268,11 @@
   // second) than what is left of their voice in your microphone. (Else that rest was taken for the word twice an hour.)
   const YOU = 3;
   const AGAIN = [0.6, 6]; // s between two times you say it, for the second to count as "again"
+  // A phrase that people say in any chat ("wait, what?"), while you are in one, or with a woman there: twice in a row, or
+  // it was only talk.
+  // In a row: the second begins within TWICE s after the first, with no more than BETWEEN s of other talk of yours
+  const TWICE = 6;
+  const BETWEEN = 0.15;
   let listener = null;
   let matchers = null; // [{ id, word, m: WordMatcher, before, nearly }], one per taught word (nearly: { at, cost } of the last sound that nearly was it)
   let queue = []; // sound not processed yet
@@ -270,7 +286,11 @@
   let noise = QUIET;
   let mutedUntil = 0; // right after a word was heard
   let mine = []; // the last second: { at, you } of each piece of sound without their voice (clear-mic.js)
+  let loudly = []; // the last 10 s: { at, s } of each piece of sound in which you were loud
+  let origin = 0; // when the first of the feature frames was, in seconds of sound, and how many there were since
+  let fed = 0;
   let rest = 0; // feature frames still to ignore after a word was heard: the rest of it
+  const FRAME_S = W.FRAME / W.RATE;
   const rms = (x) => {
     let s = 0;
     for (let i = 0; i < x.length; i++) s += x[i] * x[i];
@@ -288,6 +308,8 @@
     const loud = level > Math.max(QUIET, noise * 3);
     quietFor = loud ? 0 : quietFor + dt;
     if (loud) lastLoudAt = performance.now();
+    if (loud && (!block.you || Math.max(...block.you) >= YOU)) loudly.push({ at: clock, s: dt });
+    while (loudly.length && loudly[0].at < clock - 10) loudly.shift();
     if (!talking) {
       recent.push(block);
       while (recent.length * dt > BEFORE) recent.shift();
@@ -305,7 +327,15 @@
     work();
   }
 
+  const hits = []; // diagnostics: [{ at, id, fit, once }]
+  const note = (hit, once) => {
+    hits.push({ at: performance.now(), id: hit.id, fit: hit.cost / hit.needs, once });
+    if (hits.length > 20) hits.shift();
+  };
+  /** Each time one of your words was heard. */
+  sp.said = () => hits.map((h) => ({ ago: Math.round((performance.now() - h.at) / 1000), word: h.id, fit: +h.fit.toFixed(2), ...(h.once && { once: true }) }));
   function heard(hit) {
+    note(hit, false);
     mutedUntil = performance.now() + 1000;
     // (it is often known before you have finished it: what is left, and the quiet after it, is no second one)
     rest = 15 + Math.ceil(listener.frames.length / 4);
@@ -321,9 +351,33 @@
       x.m.reset();
       x.before = Infinity;
       x.nearly = null;
+      x.first = null;
       x.fits = [];
     }
   }
+  /**
+   * Your word was heard. Does it count? Not the first time if it is an everyday phrase and you are in a conversation.
+   * @returns true when it does
+   */
+  function counts(hit) {
+    if (!onceIsNotEnough(hit)) return true;
+    const { first, from, at } = hit;
+    // still the same one (a word is often known before it is over, and fits a little longer)
+    if (first && from < first.at - 0.15) {
+      first.at = Math.max(first.at, at);
+      return false;
+    }
+    const other = first ? loudly.reduce((s, x) => s + (x.at > first.at + 0.3 && x.at < from - 0.05 ? x.s : 0), 0) : 0;
+    if (first && from - first.at < TWICE && other <= BETWEEN) return true;
+    hit.first = { at };
+    log(WORDS[hit.id].name, 'heard once in a conversation', hit.fit.toFixed(2), first ? `(before: ${(from - first.at).toFixed(1)} s ago, ${other.toFixed(1)} s of other talk since)` : '');
+    note(hit, true);
+    if (sp.onOnce) sp.onOnce(hit.id);
+    return false;
+  }
+  const inChat = (x) => !!(sp.chatting && sp.chatting(Math.max(0, clock - x.from)));
+  /** An everyday phrase, in a conversation or with a woman there (or somebody who may be one): it must be said twice. */
+  const onceIsNotEnough = (x) => x.word.twice && !sp.teaching && (inChat(x) || !!(sp.careful && sp.careful()));
   /** Could it still be another one of your words? @param half (matcher) => how what was said so far fits it */
   const rival = (hit, half) => matchers.some((x) => x !== hit && half(x.m) / x.needs <= RIVAL * hit.fit);
   /** Was it you who talked in the second before `at`? (null: Chrome's sound, their voice is not in there) */
@@ -336,13 +390,13 @@
   }
   /** One more frame: is one of your words over, and which one? */
   function decide(f, at) {
-    const hit = fitting((m) => m.push(f), at);
+    const hit = fitting((m) => m.fit(f), at);
     for (const x of matchers) {
       x.fits.push(x.fit);
       if (!wait && x.fits.length > 7) x.fits.shift(); // (the last 0.3 s)
     }
     if (!wait) {
-      if (!hit || !rival(hit, (m) => m.halfway())) return hit;
+      if (!hit || !rival(hit, (m) => m.halfway())) return hit && hit.cost <= hit.needs ? hit : null;
       wait = { left: WAIT };
       return null;
     }
@@ -350,7 +404,7 @@
     wait = null;
     const [a, b] = matchers.map((x) => ({ x, fit: Math.min(...x.fits) })).sort((p, q) => p.fit - q.fit);
     for (const x of matchers) x.fits = [];
-    if (a.fit * CLEAR <= b.fit) return Object.assign(a.x, { fit: a.fit, cost: a.fit * a.x.needs });
+    if (a.fit * CLEAR <= b.fit && at - a.x.whole < 1) return Object.assign(a.x, { fit: a.fit, cost: a.fit * a.x.needs });
     log('one of your words, but not clear which:', a.x.id, a.fit.toFixed(2), b.x.id, b.fit.toFixed(2));
     return null;
   }
@@ -365,21 +419,27 @@
     if (misses.length > 20) misses.shift();
   }
   /**
-   * Which word fits, if any (both at once: the one that fits better). Said again within a few seconds,
+   * Which word fits, if any (both at once: the one that fits better), by the average; `cost` <= `needs` says whether
+   * every part of it does, too (`whole`: when that was so last). Said again within a few seconds,
    * because it didn't work the first time: then it need not fit quite as well, both times.
    * @param cost (matcher) => how badly it fits  @param at when, in seconds of sound
    */
   function fitting(cost, at) {
     let hit = null;
-    const strict = !!(sp.careful && sp.careful());
+    const careful = !!(sp.careful && sp.careful());
     for (const x of matchers) {
-      const { once, twice } = W.limits(x.word.within, strict);
+      const chatting = inChat(x); // (x.from: one frame ago)
+      x.m.quarter = x.word.twice ? 1.6 : chatting ? 1.8 : Infinity; // (measured: training/skip_word/README.md)
+      x.cost = cost(x.m);
+      x.from = origin + (fed - x.m.ago - W.LAG) * FRAME_S;
+      x.at = Math.max(x.from, at);
+      const { once, twice } = W.limits(x.word.within, !x.word.twice && (careful || chatting)); // (twice is safe enough)
       const since = x.nearly ? at - x.nearly.at : 0;
-      x.again = since > AGAIN[0] && since < AGAIN[1];
+      x.again = (since > AGAIN[0] && since < AGAIN[1]) || onceIsNotEnough(x);
       Object.assign(x, { once, twice });
       x.needs = x.again ? twice : once;
-      x.cost = cost(x.m);
-      x.fit = x.cost / x.needs;
+      x.fit = x.m.mean / x.needs; // (for telling your two words apart: the average alone)
+      if (x.cost <= x.needs) x.whole = at;
       if (x.fit <= 1 && (!hit || x.fit < hit.fit)) hit = x;
     }
     if (!hit || performance.now() <= mutedUntil) return null;
@@ -403,21 +463,25 @@
           }
           wait = null;
           rest = 0;
+          fed = 0;
+          origin = queue.length ? queue[0].at - queue[0].length / W.RATE : clock;
           continue;
         }
         for (const f of await listener.feed(block)) {
           if (!matchers) break;
+          fed++;
           if (rest > 0) {
             rest--;
             continue;
           }
           const hit = decide(f, block.at);
-          if (hit) heard(hit);
+          if (hit && counts(hit)) heard(hit);
           else {
             // the closest sound that did not count (the bottom of a dip, not the way down to a hit)
             for (const x of matchers) {
               if (x.cost > x.before && x.before < (x.word.nearestMiss ?? Infinity)) x.word.nearestMiss = x.before;
-              if (x.cost > x.before && x.before < ALMOST * x.once) almost(x);
+              const counted = x.first && x.first.at > block.at - 1; // (once: see counts())
+              if (x.cost > x.before && x.before < ALMOST * x.once && !counted) almost(x);
               if (x.cost > x.before && x.before <= x.twice) x.nearly = { at: block.at, cost: x.before };
               x.before = x.cost;
             }
@@ -427,7 +491,7 @@
         if (!queue.length && matchers && !wait && performance.now() > mutedUntil && (block.justQuiet || matchers.some((x) => x.m.begun(x.needs || 0)))) {
           const ahead = await listener.peek();
           const hit = matchers && ahead.length ? fitting((m) => m.peek(ahead), block.at) : null;
-          if (hit && !rival(hit, (m) => m.peekedHalf)) heard(hit);
+          if (hit && hit.cost <= hit.needs && !rival(hit, (m) => m.peekedHalf) && counts(hit)) heard(hit);
         }
       }
     } catch (e) {
@@ -483,13 +547,14 @@
   function listen() {
     prepare();
     listener = new Listener();
-    matchers = IDS.filter((id) => sp.words[id]).map((id) => ({ id, word: sp.words[id], m: new W.WordMatcher(sp.words[id].templates), before: Infinity, nearly: null, fits: [] }));
+    matchers = IDS.filter((id) => sp.words[id]).map((id) => ({ id, word: sp.words[id], m: new W.WordMatcher(sp.words[id].templates), before: Infinity, nearly: null, first: null, from: clock, whole: -Infinity, fits: [] }));
     wait = null;
     queue = [];
     recent = [];
     talking = false;
     noise = QUIET;
     mine = [];
+    loudly = [];
     onSound = hear;
     log(`listening for your ${matchers.map((x) => WORDS[x.id].name).join(' and ')}`);
   }
@@ -577,6 +642,26 @@
     feats.push(...(await l.feed(new Float32Array(W.RATE * 0.6)))); // let the last frames through
     return feats;
   }
+  /** Is it something people say in any chat? (Read from your recordings; if that fails: yes, to be on the safe side) */
+  async function isEveryday(takes) {
+    try {
+      const get = (f) => fetch(chrome.runtime.getURL(`models/${f}`));
+      const [head, bin, spec] = await Promise.all([get('kws_speech.bin').then((r) => r.arrayBuffer()), get('kws_text.bin').then((r) => r.arrayBuffer()), get('kws_text.json').then((r) => r.json())]);
+      const reader = new W.Reader(new W.SpeechHead(head), bin, spec.pieces);
+      const texts = [];
+      for (const { sound } of takes) {
+        const l = new Listener((data, off) => data.slice(off, off + net.spec.dim));
+        texts.push(reader.read([...(await l.feed(sound)), ...(await l.feed(new Float32Array(W.RATE * 0.6)))]));
+      }
+      const yes = W.everyday(texts, spec.everyday);
+      log(`reads like ${texts.map((t) => `"${t}"`).join(', ')}: ${yes ? 'an everyday phrase' : 'not an everyday phrase'}`);
+      return yes;
+    } catch (e) {
+      console.warn('[GenderFilter] could not tell whether that is an everyday phrase', e);
+      return true;
+    }
+  }
+  sp.isEveryday = async (sounds) => isEveryday(sounds.map((sound) => ({ sound }))); // (for test/sim)
   /** The word in a recording. @returns { part, sound, from, to } */
   async function wordIn(sound) {
     const [from, to] = W.wordRange(sound);
@@ -653,8 +738,10 @@
       log(`${name}: nearest everyday speech`, r.nearest.toFixed(3), r.ok ? '' : `refused: ${r.problem}`);
       if (r.problem === 'alike') return { ok: false, problem: `that sounds too much like your ${WORDS[otherId].name}. Pick a different word` };
       if (!r.ok) return { ok: false, problem: 'that sounds too much like normal talking. Pick a more unusual word, e.g. "bubblegum" or "abracadabra"' };
+      const everyday = await isEveryday(takes);
+      if (stopped()) return { ok: false, cancelled: true };
       // (threshold: only for versions before 23 Dec)
-      const taught = { v: 1, at: Date.now(), nearest: r.nearest, echo: true, threshold: Math.min(0.4, 0.8 * r.nearest), dim: net.spec.features, takes: templates.map(W.packTemplate) };
+      const taught = { v: 1, at: Date.now(), nearest: r.nearest, everyday, echo: true, threshold: Math.min(0.4, 0.8 * r.nearest), dim: net.spec.features, takes: templates.map(W.packTemplate) };
       await chrome.storage.local.set({ [key]: taught });
       use(id, taught);
 
@@ -666,7 +753,7 @@
       say('Saved ✓  Now test it: say your word');
       for (let i = 0; i < 100 && !heard && !stopped(); i++) await sleep(100);
       sp.onWord = was;
-      return { ok: true, tested: heard };
+      return { ok: true, tested: heard, twice: sp.words[id].twice };
     } finally {
       sp.teaching = null;
       wantedAt = performance.now();
@@ -677,7 +764,7 @@
 
   // ---------- the taught words ----------
   function use(id, saved) {
-    sp.words[id] = saved && saved.v === 1 ? { at: saved.at, templates: saved.takes.map((t) => W.unpackTemplate(t, saved.dim)), echo: !!saved.echo, nearest: saved.nearest, within: null, nearestMiss: null, heard: 0 } : null;
+    sp.words[id] = saved && saved.v === 1 ? { at: saved.at, templates: saved.takes.map((t) => W.unpackTemplate(t, saved.dim)), echo: !!saved.echo, nearest: saved.nearest, twice: saved.twice ?? (id === 'skip' && saved.everyday !== false), within: null, nearestMiss: null, heard: 0 } : null;
     if (!anyWord()) stop();
     else if (matchers && !sp.teaching) listen();
   }

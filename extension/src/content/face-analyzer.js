@@ -134,6 +134,7 @@
       }
       await fa.tf.ready();
       alive();
+      neverWaitInVain();
       const nets = fa.nets;
       let det = detector;
       // both small models at the same time
@@ -407,11 +408,33 @@
       return false;
     }
   };
-  /** Test hook: lose the WebGL context on purpose (WEBGL_lose_context). */
-  face.debugLoseContext = function debugLoseContext() {
-    const gl = FA.tf.backend().gpgpu.gl;
-    const ext = gl.getExtension('WEBGL_lose_context');
-    if (ext) ext.loseContext();
+  /**
+   * If the context is lost while a check waits for its result, the signal TF.js waits for never comes: the check would
+   * never end, and the filter would do nothing any more until the page is loaded again. So: stop waiting then. (What
+   * comes out is empty: main.js throws it away and loads the models again.)
+   */
+  function neverWaitInVain() {
+    const g = FA.tf.getBackend() === 'webgl' && FA.tf.backend().gpgpu;
+    if (!g || !g.createFence || Object.hasOwn(g, 'createFence')) return;
+    const make = g.createFence;
+    g.createFence = function createFence(gl) {
+      const fence = make.call(this, gl);
+      return { ...fence, isFencePassed: () => gl.isContextLost() || fence.isFencePassed() };
+    };
+  }
+  /** Test hook: lose the WebGL context on purpose (WEBGL_lose_context). @param midway while a check waits for its result */
+  face.debugLoseContext = function debugLoseContext(midway) {
+    const g = FA.tf.backend().gpgpu;
+    const ext = g.gl.getExtension('WEBGL_lose_context');
+    if (ext && midway) {
+      const make = g.createFence;
+      g.createFence = function (gl) {
+        g.createFence = make;
+        const fence = make.call(this, gl);
+        ext.loseContext();
+        return fence;
+      };
+    } else if (ext) ext.loseContext();
     return !!ext;
   };
 

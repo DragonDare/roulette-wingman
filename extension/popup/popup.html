@@ -97,12 +97,13 @@
         <h2>Spoken words <span class="muted">(hands free)</span></h2>
         <label class="switch"><input type="checkbox" id="wordEnabled" /><span></span></label>
       </div>
-      <p class="hint"><b>Skip word:</b> the person is skipped, whoever it is. <b>Pause word:</b> the filter leaves this person alone, and goes on again by itself with the next one. Pick two words you never say: two or more syllables, any language. It learns from your voice; nothing is sent anywhere.</p>
+      <p class="hint"><b>Skip word:</b> the person is skipped, whoever it is. <b>Pause word:</b> the filter leaves this person alone, and goes on again by itself with the next one. Pick two words you never say in a chat, e.g. "bubblegum" or "next please": two or more syllables, any language. It learns from your voice; nothing is sent anywhere.</p>
       <p class="hint" id="wordStatus">–</p>
       <div class="buttons">
         <button id="teachWord" class="primary" title="You say the word three times. Best between two chats, in a quiet moment.">Teach skip word</button>
         <button id="forgetWord" hidden>Forget</button>
       </div>
+      <label class="row" id="twiceRow" hidden title="So that something you only say in passing doesn't end a conversation. Switched on by itself when the word is one that people say in any chat, like &quot;wait, what?&quot;. With somebody who isn't a woman and whom you haven't talked with yet, once is always enough."><span>In a chat or with a woman, say it twice</span><label class="switch"><input type="checkbox" id="wordTwice" /><span></span></label></label>
       <p class="hint" id="pauseWordStatus">–</p>
       <div class="buttons">
         <button id="teachPauseWord" class="primary" title="You say the word three times. Best between two chats, in a quiet moment.">Teach pause word</button>

@@ -70,6 +70,8 @@
     lastInput: { next: -Infinity, other: -Infinity }, // when you last pressed something on the site
     touchedAt: -Infinity, // when you last clicked or typed anything here
     nobodySince: null, // when the last stranger went, while nobody has come after them
+    talkedBefore: 0, // for how long you had talked (all together) before they came
+    saidOnceAt: -Infinity, // your skip word was heard once in a conversation: waiting for the second time
     askedYou: false, // you were called over because the site needs you (once, until somebody new comes)
     noPicture: false, // connected, but their video hasn't delivered a picture yet
     unwatched: false, // the filter was paused: who ended that chat is unknown
@@ -456,6 +458,8 @@
     if (st === 'teaching') return { mark: ': cancel', kind: 'warn', text: 'teaching…', click: 'cancel' };
     if (st === 'none') return { mark: ': teach', text: 'not set', click: 'teach it' };
     if (settings.wordEnabled === false) return { mark: ': off', text: 'off (switch in the popup)' };
+    if (st === 'listening' && id === 'skip' && performance.now() - state.saidOnceAt < ONCE_MS) return { mark: ': again?', kind: 'warn', text: 'heard once. Say it once more to skip' };
+    if (st === 'listening' && spotter.words[id].twice) return { mark: ' ✓', kind: 'on', text: 'listening. People say this one a lot: with a woman on screen, or once you are talking with someone, say it twice in a row' };
     if (st === 'listening') return { mark: ' ✓', kind: 'on', text: spotter.words[id].echo ? 'listening' : 'listening. Teach it once more: then it is heard much better from further away' };
     if (st === 'blocked') return { mark: ': click page', kind: 'warn', text: 'click anywhere on the page once, then it listens' };
     if (st === 'loading') return { mark: ' …', text: 'starting…' };
@@ -463,6 +467,7 @@
     return { mark: ' ✓', text: 'set' };
   }
   const WORD_MS = 600; // saying a word and hearing it takes longer than that
+  const ONCE_MS = 6000; // so long the panel says that it waits for the second time
   /** You said your skip word: skip whoever is there (also someone protected: it's you deciding). */
   function wordSkip() {
     if (!settings.enabled || settings.wordEnabled === false || !state.partnerKey || !state.remotes.length) return;
@@ -490,7 +495,7 @@
     window.removeEventListener('keydown', esc, true);
     if (disposed) return;
     const name = id === 'pause' ? 'Pause word' : 'Skip word';
-    if (r.ok) hud.flash(r.tested ? (id === 'pause' ? 'Pause word works ✓ Say it to pause the filter for the person on screen.' : 'Skip word works ✓ Say it any time to skip.') : `${name} saved, but I didn't hear the test. Try it in a chat, or teach it again.`, r.tested ? 'keep' : 'warn', 6000);
+    if (r.ok) hud.flash(r.tested ? (id === 'pause' ? 'Pause word works ✓ Say it to pause the filter for the person on screen.' : r.twice ? "Skip word works ✓ People say this one a lot in a chat. So with a woman on screen, or once you're talking with someone, say it twice in a row." : 'Skip word works ✓ Say it any time to skip.') : `${name} saved, but I didn't hear the test. Try it in a chat, or teach it again.`, r.tested ? 'keep' : 'warn', r.twice ? 9000 : 6000);
     else if (r.cancelled) hud.flash('Teaching cancelled', 'info', 2000);
     else hud.flash(`${name} not saved: ${r.problem}.`, 'warn', 9000);
     render();
@@ -498,6 +503,14 @@
   spotter.onWord = (id) => (id === 'pause' ? wordPause() : wordSkip());
   // (somebody who is, or may be, a woman: something that only sounds like your word must not end it)
   spotter.careful = () => !!state.partnerKey && (judge.locked || judge.femaleConfirmed || judge.lookedFemale || judge.bodyFemale || judge.maybeFemaleVoice);
+  // (in a conversation nobody is to be skipped by mistake, and an everyday phrase says nothing if it is said once)
+  spotter.chatting = (ago) => !!state.partnerKey && CRGA.word.inChat(spotter.talkedMs(ago) - state.talkedBefore);
+  spotter.onOnce = (id) => {
+    if (id !== 'skip' || !settings.enabled || settings.wordEnabled === false || !state.remotes.length) return;
+    state.saidOnceAt = performance.now();
+    hud.flash('Your skip word? Say it again to skip them.', 'info', 3000);
+    render();
+  };
   spotter.init().then(render, (e) => console.warn('[GenderFilter] spoken words', e));
 
   // ---------- group chats ----------
@@ -632,6 +645,7 @@
       state.askedYou = false;
     }
     if (!sameChat) state.leaving = state.partnerKey || '';
+    if (!sameChat) Object.assign(state, { talkedBefore: spotter.youTalkedMs, saidOnceAt: -Infinity });
     state.nobodySince = null;
     state.unwatched = false;
     state.splitSeen = 0;
@@ -947,6 +961,7 @@
         if (state.again) log('skipped, but still there');
         else {
           state.alerted = false;
+          state.talkedBefore = spotter.youTalkedMs;
           count(encounters.end());
           count(encounters.start(key));
         }
@@ -1008,6 +1023,10 @@
         const res = await face.analyze(r.video);
         if (res) analysed.push({ video: r.video, res });
       }
+      if (face.ready && face.gpuLost()) {
+        delay = 0; // (lost during this check: what came out means nothing. The next one loads the models again)
+        return;
+      }
       if (!analysed.length) {
         delay = 150;
         // Connected, but no picture arrives: the same as a dark camera. Listen to them, and nobody
@@ -1059,7 +1078,7 @@
       // no face visible: does the body / clothing look male? (CLIP, a few times a second)
       if (!d && !judge.decided && !judge.locked && !judge.faceDecides(t) && !merged.dark) {
         const p = await bodyCheck(analysed[0].video);
-        if (p && state.partnerKey === key && !judge.decided && filterOn() && alive()) handleDecision(judge.addBodyFrame(p, performance.now()));
+        if (p && !face.gpuLost() && state.partnerKey === key && !judge.decided && filterOn() && alive()) handleDecision(judge.addBodyFrame(p, performance.now()));
       }
       // nothing on camera and nothing heard for 5 s (12 s once they have talked) => skip
       if (!d && !judge.decided && filterOn()) handleDecision(judge.checkIdle(performance.now(), state.partnerSince, state.lastVoiceAt, canHear()));
@@ -1383,7 +1402,9 @@
       paused: state.pause ? (state.pause.key ? 'for this person' : 'for the next person') : null,
       words: {
         // (nearestMiss: the closest sound so far that did not count)
-        ...Object.fromEntries(Object.entries(spotter.words).map(([id, w]) => [id, { state: spotter.status(id), ...(w && { ...(w.within != null && { needs: CRGA.word.limits(w.within, false), needsWithHer: CRGA.word.limits(w.within, true) }), withEcho: w.echo, nearestMiss: w.nearestMiss, heard: w.heard, heardAfterMs: w.afterMs }) }])),
+        ...Object.fromEntries(Object.entries(spotter.words).map(([id, w]) => [id, { state: spotter.status(id), ...(w && { twice: w.twice, ...(w.within != null && { needs: CRGA.word.limits(w.within, false), needsWithHer: CRGA.word.limits(w.within, true) }), withEcho: w.echo, nearestMiss: w.nearestMiss, heard: w.heard, heardAfterMs: w.afterMs }) }])),
+        said: spotter.said(), // (each time one was heard; "once": in a conversation, waiting for the second time)
+        youTalkedS: Math.round((spotter.youTalkedMs - state.talkedBefore) / 1000), // (with whoever is on screen)
         almost: spotter.almost(), // (a repeated entry here: your word is said, but not recognised)
         whileTheyTalk: spotter.clear ? spotter.clear.status() : null, // (your microphone without their voice: clear-mic.js)
         ms: Math.round(spotter.ms),
@@ -1446,7 +1467,7 @@
       // test hook: what happens when the laptop sleeps / the GPU resets
       let ok = false;
       try {
-        ok = face.debugLoseContext();
+        ok = face.debugLoseContext(msg.midway);
       } catch (_) {
         /* not on WebGL */
       }

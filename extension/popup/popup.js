@@ -48,6 +48,10 @@ async function paintWord() {
     $(w.teach).textContent = `${t ? 'Change' : 'Teach'} ${w.name}`;
     $(w.forget).hidden = !t;
   }
+  const { skipWord } = saved;
+  $('twiceRow').hidden = !skipWord;
+  // (as word-spotter.js does: your choice, else what was found out when you taught it)
+  if (skipWord) $('wordTwice').checked = skipWord.twice ?? skipWord.everyday !== false;
 }
 
 async function paintStats() {
@@ -164,6 +168,10 @@ async function init() {
   $('teach').addEventListener('click', async () => {
     await send('crga-teach');
     window.close(); // get the popup out of the way so you can click the site's button
+  });
+  $('wordTwice').addEventListener('change', async (e) => {
+    const { skipWord } = await chrome.storage.local.get('skipWord');
+    if (skipWord) await chrome.storage.local.set({ skipWord: { ...skipWord, twice: e.target.checked } });
   });
   $('wordEnabled').addEventListener('change', (e) => save({ wordEnabled: e.target.checked }));
   for (const w of WORDS) {

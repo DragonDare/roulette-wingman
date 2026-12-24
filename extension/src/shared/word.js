@@ -8,6 +8,7 @@
  *   Fbank        sound -> 80 mel bands, 100 x a second (the speech model's input)
  *   Projector    speech model output (320 numbers) -> 64 that matter, length 1
  *   Common       how much one frame sounds like any speech at all
+ *   Reader       spells out what the speech model hears; everyday(): are these words people say in any chat?
  *   WordMatcher  compares the features with the taught word, frame by frame
  *   wordRange / withEcho / teachWord   pick the word out of a recording; the same from further away;
  *                are the recordings good enough?
@@ -185,9 +186,9 @@
       this.x = new Float32Array(d);
       this.y = new Float32Array(n);
     }
-    /** @returns P(speech) of the frame at data[off ...] */
-    speech(data, off = 0) {
-      const { n, x, y, context, bias, scale, weight } = this;
+    /** How likely each piece is (not normalised) for the frame at data[off ...]. @returns the largest */
+    pieces(data, off = 0, context = this.context) {
+      const { n, x, y, bias, scale, weight } = this;
       const d = x.length;
       for (let i = 0; i < d; i++) x[i] = Math.tanh(data[off + i] + context[i]);
       let max = -Infinity;
@@ -197,10 +198,85 @@
         y[k] = s * scale[k] + bias[k];
         if (y[k] > max) max = y[k];
       }
+      return max;
+    }
+    /** @returns P(speech) of the frame at data[off ...] */
+    speech(data, off = 0) {
+      const { n, y } = this;
+      const max = this.pieces(data, off);
       let sum = 0;
       for (let k = 0; k < n; k++) sum += y[k] = Math.exp(y[k] - max);
       return 1 - (y[0] + y[2]) / sum; // (0: nothing, 2: unknown)
     }
+  }
+
+  /**
+   * Spells out what the speech model hears ("WAIT WHAT"), piece by piece, each one knowing the two before it.
+   * (Made by training/skip_word/export_text.py. Right for four of five pairs of words read aloud by real people;
+   * with a strong accent often something else, so your word itself is not recognised by this.)
+   */
+  class Reader {
+    /** @param head SpeechHead  @param bin ArrayBuffer: models/kws_text.bin  @param pieces string[] */
+    constructor(head, bin, pieces) {
+      const [n, d] = new Int32Array(bin, 0, 2);
+      let o = 8;
+      const floats = (k) => {
+        const a = new Float32Array(bin, o, k);
+        o += 4 * k;
+        return a;
+      };
+      const small = (k) => {
+        const a = new Int8Array(bin, o, k);
+        o += k;
+        return a;
+      };
+      Object.assign(this, { head, pieces, d, bias: floats(d), scale: floats(d), conv: floats(d * 8), size: floats(n), embedding: small(n * d), projection: small(d * d) });
+    }
+    /** What the model expects after these two pieces (-1: nothing). */
+    after(a, b) {
+      const { d, bias, scale, conv, size, embedding, projection } = this;
+      const h = new Float32Array(d);
+      for (let i = 0; i < d; i++) {
+        let s = 0;
+        for (let j = 0, from = i - (i % 4); j < 4; j++) {
+          if (a >= 0) s += conv[i * 8 + 2 * j] * embedding[a * d + from + j] * size[a];
+          if (b >= 0) s += conv[i * 8 + 2 * j + 1] * embedding[b * d + from + j] * size[b];
+        }
+        h[i] = Math.max(0, s);
+      }
+      return bias.map((v, i) => {
+        let s = 0;
+        for (let j = 0; j < d; j++) s += projection[i * d + j] * h[j];
+        return v + s * scale[i];
+      });
+    }
+    /** @param frames the model's output (Float32Array(dim)[])  @returns text, in capitals */
+    read(frames) {
+      const said = [-1, 0];
+      let context = this.after(-1, 0);
+      let text = '';
+      for (const f of frames) {
+        const k = this.head.y.indexOf(this.head.pieces(f, 0, context));
+        if (k === 0 || k === 2) continue; // (0: nothing, 2: unknown)
+        text += this.pieces[k];
+        said.push(k);
+        context = this.after(...said.slice(-2));
+      }
+      return text.trim();
+    }
+  }
+  /**
+   * Is it a phrase people say in any chat ("wait, what?", "hold on")? By what was read in your recordings: if two of
+   * them are made of such words only, or one, and not both of the others have an unusual word in them (one may have been
+   * misheard). Of phrases read aloud by real people this finds 95 %, and takes 1 % of others for one.
+   * @param texts string[]  @param words the everyday words, with spaces in between (models/kws_text.json)
+   */
+  function everyday(texts, words) {
+    const known = new Set(words.split(' '));
+    const said = texts.map((t) => t.toLowerCase().split(' '));
+    const usual = said.filter((t) => t.join('').length >= 4 && t.every((w) => known.has(w))).length;
+    const odd = said.filter((t) => t.some((w) => w.length >= 5 && !known.has(w))).length;
+    return usual > 1 || (usual === 1 && odd < 2);
   }
 
   /**
@@ -256,34 +332,72 @@
    * best match that ends right now fits (0 = identical, ~0.5 and up = something else).
    * Allowed speeds: half to double.
    */
+  const PARTS = 4;
   class Warp {
     constructor(tpl) {
       this.tpl = tpl;
+      const M = tpl.length;
+      this.part = new Int8Array(M).fill(-1); // which quarter of the word ends with this frame of it
+      for (let k = 0; k < PARTS; k++) this.part[Math.ceil(((k + 1) * M) / PARTS) - 1] = k;
       this.reset();
     }
     reset() {
       const M = this.tpl.length;
+      // along the way to each frame of the word: what it had cost at the end of each quarter, and how long ago it began
+      this.w1 = new Float64Array(M * PARTS);
+      this.w2 = new Float64Array(M * PARTS);
       this.c1 = new Float64Array(M).fill(FAR); // costs one frame ago
       this.c2 = new Float64Array(M).fill(FAR); // two frames ago
       this.d1 = new Float64Array(M).fill(FAR); // distances one frame ago
     }
     push(x, common = x.common || 0) {
-      const { tpl, c1, c2, d1 } = this;
+      const { tpl, part, c1, c2, d1, w1, w2 } = this;
       const M = tpl.length;
       const c = new Float64Array(M);
       const d = new Float64Array(M);
+      const w = new Float64Array(M * PARTS);
+      const BEGAN = PARTS - 1; // (the last quarter's end is the cost itself)
       for (let i = 0; i < M; i++) d[i] = dist(tpl[i], x) - common;
       c[0] = d[0];
+      w[BEGAN] = 1;
       for (let i = 1; i < M; i++) {
         const same = c1[i - 1] + d[i];
         const slower = c2[i - 1] + 0.5 * d[i] + 0.5 * d1[i] + 0.02;
         const faster = (i >= 2 ? c1[i - 2] : 0) + d[i - 1] + d[i];
         c[i] = Math.min(same, slower, faster);
+        const o = i * PARTS;
+        const [was, j, ago] = c[i] === same ? [w1, i - 1, 1] : c[i] === slower ? [w2, i - 1, 2] : [w1, i - 2, 1];
+        if (j >= 0) {
+          for (let k = 0; k < PARTS; k++) w[o + k] = was[j * PARTS + k];
+          w[o + BEGAN] += ago;
+        } else w[o + BEGAN] = 1;
+        if (c[i] === faster && part[i - 1] >= 0) w[o + part[i - 1]] = (i >= 2 ? c1[i - 2] : 0) + d[i - 1];
+        if (part[i] >= 0 && part[i] < BEGAN) w[o + part[i]] = c[i];
       }
       this.c2 = c1;
       this.c1 = c;
       this.d1 = d;
+      this.w2 = w1;
+      this.w1 = w;
       return c[M - 1] / M;
+    }
+    /** Of the match that ends right now: how badly each quarter of the word fits. */
+    quarters() {
+      const { w1, c1, part } = this;
+      const M = c1.length;
+      const out = [];
+      for (let i = 0, k = 0, from = -1, before = 0; k < PARTS; i++) {
+        if (part[i] !== k) continue;
+        const cost = k < PARTS - 1 ? w1[(M - 1) * PARTS + k] : c1[M - 1];
+        out.push((cost - before) / (i - from));
+        [before, from] = [cost, i];
+        k++;
+      }
+      return out;
+    }
+    /** ... and how many frames ago it began. */
+    began() {
+      return this.w1[this.w1.length - 1];
     }
   }
 
@@ -291,13 +405,27 @@
   class WordMatcher {
     constructor(templates) {
       this.warps = templates.map((t) => new Warp(t));
+      this.quarter = Infinity;
     }
     reset() {
       for (const w of this.warps) w.reset();
     }
     push(x) {
-      const c = this.warps.map((w) => w.push(x)).sort((a, b) => a - b);
-      return c.length > 1 ? (c[0] + c[1]) / 2 : c[0];
+      const c = this.warps.map((w) => [w.push(x), w]).sort((a, b) => a[0] - b[0]);
+      this.best = c.slice(0, 2).map((v) => v[1]);
+      return c.length > 1 ? (c[0][0] + c[1][0]) / 2 : c[0][0];
+    }
+    /**
+     * As push(), but every quarter of the word must fit, not only all of it on average: "Wait, really?" is half
+     * of "Wait, what?" exactly, and nothing like the other half. `mean`: the average alone, `ago`: how many frames
+     * ago it began. (`quarter`: how many times worse than needed one quarter may fit. Without it the average is enough,
+     * also when somebody else's voice covers a part of the word)
+     */
+    fit(x) {
+      const c = (this.mean = this.push(x));
+      const [a, b] = this.best.map((w) => w.quarters());
+      this.ago = this.best[0].began();
+      return Math.max(c, Math.max(...a.map((v, k) => (b ? (v + b[k]) / 2 : v))) / this.quarter);
     }
     /** Has the word begun, by the look of it? (Its first third or more fits, in two of the recordings.) */
     begun(limit) {
@@ -325,11 +453,18 @@
     }
     /** The best match if the sound went on like this; what was heard so far stays as it was. */
     peek(feats) {
-      const keep = this.warps.map(({ c1, c2, d1 }) => ({ c1, c2, d1 }));
+      const keep = this.warps.map(({ c1, c2, d1, w1, w2 }) => ({ c1, c2, d1, w1, w2 }));
       let half = FAR;
-      const best = Math.min(FAR, ...feats.map((x) => [this.push(x), (half = Math.min(half, this.halfway()))][0]));
+      let best = FAR;
+      let [mean, ago] = [FAR, 0];
+      feats.forEach((x, i) => {
+        const c = this.fit(x);
+        half = Math.min(half, this.halfway());
+        if (c < best) [best, mean, ago] = [c, this.mean, this.ago - i - 1]; // (seen from the last frame that was really heard)
+      });
       this.warps.forEach((w, i) => Object.assign(w, keep[i]));
       this.peekedHalf = half;
+      Object.assign(this, { mean, ago });
       return best;
     }
   }
@@ -452,6 +587,12 @@
     return out;
   }
 
-  CRGA.word = { RATE, FRAME, MELS, MIN_FRAMES, MAX_FRAMES, Fbank, Projector, SpeechHead, Common, Warp, WordMatcher, levels, wordRange, withEcho, ECHOES, takesDiffer, closest, alike, teachWord, limits, packTemplate, unpackTemplate, normalise };
+  /**
+   * Are you in a conversation with them? By how long you had talked before the word began (TalkDetector's count: a "Hey,
+   * how's it going?" is 0.7 ... 1.2 s, "wait, what?" itself up to 0.7).
+   */
+  const inChat = (ms) => ms > 600;
+
+  CRGA.word = { inChat, RATE, FRAME, LAG, MELS, MIN_FRAMES, MAX_FRAMES, Fbank, Projector, SpeechHead, Reader, everyday, Common, Warp, WordMatcher, levels, wordRange, withEcho, ECHOES, takesDiffer, closest, alike, teachWord, limits, packTemplate, unpackTemplate, normalise };
   if (typeof module !== 'undefined' && module.exports) module.exports = CRGA;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
