@@ -240,7 +240,7 @@
   function checkNobody() {
     const now = performance.now();
     if (state.nobodySince == null || now - state.nobodySince < settings.nobodyMs) return;
-    if (state.touchedAt > state.nobodySince - 3000 || document.visibilityState !== 'visible') return;
+    if (state.touchedAt > state.nobodySince - 3000) return;
     const s = Math.round(settings.nobodyMs / 1000);
     siteNeedsYou(`nobody for ${s} s`, `Nobody for ${s === 60 ? 'a minute' : `${s} s`}: does the site need you?`);
   }
@@ -1397,6 +1397,7 @@
               : bodyNet.error
                 ? `error: ${bodyNet.error.message || bodyNet.error}`
                 : 'not loaded',
+      bodyPrecision: bodyNet && bodyNet.ready ? bodyNet.precision() : null, // ('half': 16-bit numbers on the graphics card)
       faceDoubleCheckMs: bodyNet && bodyNet.faceMs ? Math.round(bodyNet.faceMs) : null,
       lastBody: state.lastBody ? { man: pct(state.lastBody.man), woman: pct(state.lastBody.woman), nobody: pct(state.lastBody.none), ms: state.lastBody.ms } : null,
       paused: state.pause ? (state.pause.key ? 'for this person' : 'for the next person') : null,
@@ -1415,6 +1416,8 @@
       countLog: countLog.slice(-60),
       endedBy: { ...ends, last: endLog.slice(-15) },
       alert: { on: alarm.active, sound: alarm.audio },
+      hidden: document.hidden, // (the tab, or its window is covered)
+      clock: CRGA.clock ? CRGA.clock.helper : null, // who keeps time then (null: it was never hidden)
       pressLog: pressLog.slice(-10),
       recentChats: recentChats.slice(-40).map(({ at, ...c }) => ({ ago: ago(at), ...c })),
       layouts: [...layouts.entries()].map(([page, l]) => ({ page, times: l.times, seconds: Math.round(l.seconds), strangersFound: l.strangers, mostFaces: l.faces })),

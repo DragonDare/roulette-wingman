@@ -17,7 +17,7 @@
   const TF = globalThis.faceapi && globalThis.faceapi.tf; // the TF.js loaded with this file
 
   const net = { ready: false, error: null };
-  const { precompile, frugal } = CRGA; // (kept: an update re-defines CRGA.*, with another TF.js)
+  const { precompile, frugal, half, checkHalf, precision } = CRGA; // (kept: an update re-defines CRGA.*, with another TF.js)
   let loading = null;
   let gen = 0; // bumped by dispose(): a load still in flight then gives up
   let canvas = null;
@@ -100,6 +100,8 @@
       canvas = document.createElement('canvas');
       canvas.width = canvas.height = spec.size;
       ctx = canvas.getContext('2d', { willReadFrequently: true });
+      await checkHalf();
+      alive();
       await precompile(() => {
         const e = embed(picture());
         return [answer(e), ...(net.face ? [faceHead(e, W)] : [])];
@@ -192,7 +194,7 @@
   const embed = (x) =>
     TF.tidy(() =>
       steps().reduce((h, step) => {
-        const next = TF.tidy(() => step(h));
+        const next = half(() => TF.tidy(() => step(h)));
         if (h !== x) h.dispose(); // (its memory goes to the next steps)
         return next;
       }, x),
@@ -207,7 +209,7 @@
     let h = x;
     try {
       for (const step of steps()) {
-        const next = frugal(() => TF.tidy(() => step(h)));
+        const next = frugal(() => half(() => TF.tidy(() => step(h))));
         if (h !== x) h.dispose();
         h = next;
         await h.data();
@@ -331,6 +333,7 @@
     return out;
   };
 
+  net.precision = precision;
   net.dispose = function dispose() {
     if (!net.W) return;
     const all = [];

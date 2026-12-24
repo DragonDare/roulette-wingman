@@ -7,6 +7,7 @@
  *  - The site needs you (nobody comes, Next doesn't work): gentle too, but amber and with a lower chime.
  *  - Stops as soon as you touch this computer or say anything (main.js listens), the stranger
  *    leaves, or after PULSE_MS.
+ *  - The tab's title says it too (you may be in another tab), until she leaves or you are there.
  *  - The chime is played by the page (Web Audio), not spoken: Chrome takes the sound it plays itself
  *    out of your microphone (echo cancellation), but not necessarily a voice of the operating system.
  *
@@ -57,6 +58,14 @@
     let active = false;
     let forSite = false; // it's about the site, not about the stranger on screen
     let deafUntil = 0;
+    let title = null; // { ours, was }
+    let trial = false; // the popup's Test button: nobody is there
+
+    function setTitle(text) {
+      if (title && document.title === title.ours) document.title = title.was;
+      title = text && { ours: text, was: document.title };
+      if (text) document.title = text;
+    }
 
     /** Two bell notes. Scheduled on the audio clock, so a busy page can't garble it. */
     function chime(volume, notes) {
@@ -102,6 +111,8 @@
       active = true;
       forSite = site;
       from = null;
+      trial = atLeast > 0;
+      setTitle(`${site ? '⚠' : '♀'} ${text}`);
       deafUntil = performance.now() + atLeast;
       INPUTS.forEach((t) => window.addEventListener(t, onInput, { capture: true, passive: true }));
       if (flash) {
@@ -128,6 +139,7 @@
 
     /** @param why 'you' | 'talked' | 'time' | 'gone' | 'again' */
     function stop(why = 'gone') {
+      if (why !== 'time' || trial) setTitle(null); // (the chimes are over, but she is still there)
       if (!active) return;
       active = false;
       timers.forEach(clearTimeout);

@@ -122,10 +122,15 @@
   sig.width = 16;
   sig.height = 12;
   const sctx = sig.getContext('2d', { willReadFrequently: true });
+  /** @returns the video's picture, very small, or null (none has arrived yet) */
   function signature(video) {
     try {
+      // (cleared first: a new video has a size, and even counts pictures, a moment before it draws anything.
+      // Whatever was compared before would still be there: two women in a group looked like one, shown twice)
+      sctx.clearRect(0, 0, 16, 12);
       sctx.drawImage(video, 0, 0, 16, 12);
-      return sctx.getImageData(0, 0, 16, 12).data.slice();
+      const { data } = sctx.getImageData(0, 0, 16, 12);
+      return data[3] ? data.slice() : null;
     } catch (_) {
       return null;
     }
@@ -206,8 +211,10 @@
     if (!video.videoWidth) return null;
     try {
       pctx.imageSmoothingQuality = 'high';
+      pctx.clearRect(0, 0, SW, SH);
       pctx.drawImage(video, 0, 0, SW, SH);
       const d = pctx.getImageData(0, 0, SW, SH).data;
+      if (!d[3]) return null; // (no picture yet)
       const g = new Float32Array(SW * SH);
       for (let i = 0; i < g.length; i++) g[i] = 0.299 * d[4 * i] + 0.587 * d[4 * i + 1] + 0.114 * d[4 * i + 2];
       return CRGA.findSplit(g, SW, SH);

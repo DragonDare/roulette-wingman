@@ -65,6 +65,7 @@
         "*://*.chatroulette.com/*"
       ],
       "js": [
+        "src/shared/clock.js",
         "lib/face-api.js",
         "lib/ort.wasm.min.js",
         "src/shared/settings.js",

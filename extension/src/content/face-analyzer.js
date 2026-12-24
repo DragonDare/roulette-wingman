@@ -251,9 +251,12 @@
       canvas.height = h;
     }
     ctx.filter = 'none';
+    // (cleared first: a new video may draw nothing yet, and this would be the face of whoever was here before)
+    ctx.clearRect(0, 0, w, h);
     ctx.drawImage(video, 0, 0, w, h);
 
-    // Black / covered camera?  (cheap check on a 32x18 thumbnail)
+    // Black / covered camera, or no picture yet?  (cheap check on a 32x18 thumbnail)
+    tctx.clearRect(0, 0, 32, 18);
     tctx.drawImage(canvas, 0, 0, 32, 18);
     const px = tctx.getImageData(0, 0, 32, 18).data;
     const lums = new Float32Array(px.length / 4);
