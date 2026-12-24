@@ -458,7 +458,7 @@
     if (st === 'teaching') return { mark: ': cancel', kind: 'warn', text: 'teaching…', click: 'cancel' };
     if (st === 'none') return { mark: ': teach', text: 'not set', click: 'teach it' };
     if (settings.wordEnabled === false) return { mark: ': off', text: 'off (switch in the popup)' };
-    if (st === 'listening' && id === 'skip' && performance.now() - state.saidOnceAt < ONCE_MS) return { mark: ': again?', kind: 'warn', text: 'heard once. Say it once more to skip' };
+    if (st === 'listening' && id === 'skip' && performance.now() - state.saidOnceAt < ONCE_MS) return { mark: ': again', kind: 'warn', text: 'heard once. Say it once more to skip' };
     if (st === 'listening' && spotter.words[id].twice) return { mark: ' ✓', kind: 'on', text: 'listening. People say this one a lot: with a woman on screen, or once you are talking with someone, say it twice in a row' };
     if (st === 'listening') return { mark: ' ✓', kind: 'on', text: spotter.words[id].echo ? 'listening' : 'listening. Teach it once more: then it is heard much better from further away' };
     if (st === 'blocked') return { mark: ': click page', kind: 'warn', text: 'click anywhere on the page once, then it listens' };
