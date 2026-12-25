@@ -45,7 +45,14 @@
       delete Atomics.waitAsync;
       ORT.env.logLevel = 'error';
       ORT.env.wasm.wasmPaths = { mjs: url('ort-wasm-simd-threaded.mjs'), wasm: url('ort-wasm-simd-threaded.wasm') };
-      const session = await ORT.InferenceSession.create(new Uint8Array(model), { executionProviders: ['wasm'] });
+      // (the model has been prepared by training/skip_word/export_fast.py: nothing is left to optimise. First a sample of it: the
+      // engine translates its functions when they're first used. All in one go the page stood still for 0.9 s)
+      const how = { executionProviders: ['wasm'], graphOptimizationLevel: 'disabled' };
+      if (spec.warm) {
+        await fetch(url(spec.warm)).then((r) => r.arrayBuffer()).then((b) => ORT.InferenceSession.create(new Uint8Array(b), how)).then((s) => s.release()).catch(() => {}); // (only to save time)
+        await new Promise((r) => setTimeout(r, 30)); // (the page's turn)
+      }
+      const session = await ORT.InferenceSession.create(new Uint8Array(model), how);
       if (disposed) {
         session.release();
         throw new Error('stopped');
@@ -129,6 +136,8 @@
       return { r, feats: Array.from({ length: n }, (_, i) => this.read(r.encoder_out.data, i * d)) };
     }
   }
+  /** Loads the speech model ahead of time. */
+  sp.prepare = () => load().then(() => {});
   /** The same model for other sound (stranger-ear.js). */
   sp.listener = async (read) => {
     await load();

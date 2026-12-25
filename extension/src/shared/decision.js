@@ -7,13 +7,15 @@
  *  - Camera shows no face => do nothing automatically. Listen instead: if the first
  *    voice heard is male => skip immediately; if it's female => keep. If they look like a woman
  *    (the face seen before, or hair and clothes), a male voice must be deeper and heard for longer.
- *  - Voice only counts while no face is visible; when a face is visible, the face decides.
+ *  - Voice only counts while no face is visible; when a face is visible, the face decides. Unless it stays
+ *    unclear and doesn't look female: then a voice that is surely a man's => skip.
  *  - No face visible but the body clearly looks male (CLIP body check: banyan / vest / shirtless
  *    ...; 3 of the last 4 checks >= 80 %) => skip.
  *  - Nothing on camera AND nothing heard for skipIdleMs (5 s) => skip (decided in main.js). Once
  *    they have talked, only after skipIdleTalkedMs (12 s) of silence from both of you: a woman who
  *    pauses, or listens to you, is not "nobody there". 30 s if it sounded like a woman, but not
- *    clearly enough (a loud room) to protect her. Also 12 s if a face was seen that looked female.
+ *    clearly enough (a loud room) to protect her, or if hair, forehead or clothes look more like a woman's
+ *    than a man's. Also 12 s if a face was seen that looked female.
  *  - Two or more people in the stranger's own video (friends on one sofa) => skip ("not alone"):
  *    the user only wants to talk to women on their own. Also when a friend joins later (with more
  *    evidence then). Setting onlyAlone.
@@ -61,6 +63,12 @@
   const LOOKED_FEMALE_FRAMES = 2;
   // Body check (no face visible): skip when `needed` of the last `window` checks say male.
   const BODY = { window: 4, needed: 3, presentMin: 0.6 };
+  // Somebody is there (hardly "nobody": under `none`), and hair, forehead or clothes look more like a woman's than a man's, on
+  // average over the last `window` checks: maybe a woman. You are called over gently, and silence only counts after
+  // MAYBE_FEMALE_IDLE_MS. On the real site a woman who showed only her forehead was skipped as "no face and silent": 10-17 %
+  // man, but not the 60 % woman that presentMin wants. Single looks at people who weren't used for fitting, only the hair and
+  // forehead visible: true for 73 % of the women (60 % woman: 43 %), 18 % of the men, and 4 % of pictures without anybody.
+  const SOMEONE = { window: 6, looks: 3, none: 0.3 };
   // A faint "face" that stays undecided (a chest or a shirt print the detector takes for a face)
   // must not keep the body check from looking: after this many such frames in a row it may, and
   // until then it only pauses the body check (a clearly detected face starts it over). Only a faint
@@ -84,18 +92,34 @@
   // Not alone: in `needed` of the last `window` analysed frames, 2+ people in the same video (as soon
   // as there are `needed` such frames: no waiting for the rest of the window). Once she is confirmed
   // and you are talking, a friend joining must stay longer (lockedWindow, frames every ~0.5 s then: ~3 s).
-  const ALONE = { minRatio: 0.5, window: 5, needed: 4, lockedWindow: 7, lockedNeeded: 6 };
+  // Every one of them must be a clear face (minScore) and move (a poster or a photo doesn't).
+  // On the real site a woman, already confirmed, was skipped as "3 people": her other "faces" scored 0.51-0.62. Photos
+  // of 2500 women (node test/e2e/eval-faces.mjs alone): below 0.65 a second face often is a hand, a microphone
+  // or a pattern, or somebody half out of the picture; whole faces reach 0.65 in 99 of 100 pictures.
+  const ALONE = { minRatio: 0.5, minScore: 0.65, still: 0.2, window: 5, needed: 4, lockedWindow: 7, lockedNeeded: 6, doubtMs: 3000 };
   /**
-   * How many people do these faces (from ONE video) show? A second face counts if it is a face of
-   * its own (not the same face found twice) and not much smaller than the biggest one: a poster, a
-   * photo on the wall or someone far behind is usually much smaller.
+   * Which of these faces (from ONE video) are people for sure? moved: how far, in px of the 640 px picture, within up to a second
+   * (face-analyzer.js; missing: the first picture, or nobody at all has moved for a while). In the test videos (alone-test.mjs) a
+   * poster has 0.01-0.14, a woman who holds very still 0.3-1.7 (once 0.1).
    */
-  function peopleIn(faces) {
+  const clearFaces = (faces) => faces.filter((f) => (f.score ?? 1) >= ALONE.minScore && !(f.moved < ALONE.still));
+  /** ... and which may be? All but a poster: it stands still while somebody else moves. */
+  const maybeFaces = (faces) => (faces.some((f) => f.moved >= ALONE.still) ? faces.filter((f) => !(f.moved < ALONE.still)) : faces);
+  /**
+   * How many people do these faces (from ONE video) show? A second face counts if it is clear (see ALONE), a face of
+   * its own (not the same face found twice) and not much smaller than the biggest one: a photo on the
+   * wall or someone far behind is usually much smaller.
+   * @param maybe count the faint ones as well: how many people there may be. Friends who look down or are half out of the
+   *   picture: that is not enough to skip anybody, but nobody is protected as "a woman on her own" either, for a while (doubtMs)
+   */
+  function peopleIn(faces, maybe = false) {
     if (!faces || faces.length < 2) return faces ? faces.length : 0;
+    const clear = [...(maybe ? maybeFaces : clearFaces)(faces)];
+    if (clear.length < 2) return 1;
     const size = (f) => Math.min(f.width, f.height ?? f.width);
-    const big = Math.max(...faces.map(size));
+    const big = Math.max(...clear.map(size));
     const kept = [];
-    for (const f of [...faces].sort((a, b) => size(b) - size(a))) {
+    for (const f of clear.sort((a, b) => size(b) - size(a))) {
       const s = size(f);
       if (s < ALONE.minRatio * big) continue;
       const cx = (f.x ?? 0) + f.width / 2;
@@ -106,6 +130,10 @@
     return kept.length;
   }
   const MAYBE_FEMALE_IDLE_MS = 30000;
+  // A face is there, but after so many frames (~2 s) it is still undecided and doesn't look female on average: then a voice may
+  // decide as well, but only a man's that leaves no doubt (VOICE_AGAINST_LOOKS: none of 800 women). On the real site a man who could
+  // hardly be made out, with a clear male voice, stayed. In the pretend videos 1.5 % of the women get this far.
+  const UNCLEAR_FACE = { frames: 6, male: 0.4 };
   // Looks under age? The second model's odds (> 0: more likely under 20 than not; training/child_head.py),
   // averaged over the last `window` looks. From `skip` on, after `looks` of them: skipped, also when they
   // were protected by their voice. A woman is only protected after `confirm` looks below `hold`; in between
@@ -162,6 +190,9 @@
       this.lastSomeoneAt = -Infinity;
       this.lastFaces = [];
       this.people = []; // people in the stranger's video, per analysed frame (last few)
+      this.maybePeople = []; // ... with the faint faces
+      this.lookedMs = 0; // for how long they have been looked at
+      this.crowd = []; // diagnostics: the faces of the last frames with two or more, and how many people that made
       this.faintFaces = 0; // frames in a row with only a faint, undecided "face"
       this.femaleConfirmed = false;
       this.femaleBy = null; // 'face' | 'voice'
@@ -170,6 +201,7 @@
       this.keptByUser = false;
       this.bodyHistory = []; // P(man) of the body checks since the face was last seen
       this.womanHistory = []; // P(woman) of the same checks
+      this.someone = []; // the same checks: { man, woman, none }, as likely as the model thinks
       this.voiceHeld = null; // a male voice that didn't count, because they look like a woman
       this.lastBody = null;
       this.youngLooks = []; // how young they look, per frame the second model has looked at
@@ -237,9 +269,10 @@
      * Feed one analysed video frame.
      * @param faces [{gender:'male'|'female', prob, score, width, height}]
      * @param people how many people are in the video (default: counted from the faces)
+     * @param maybePeople ... and how many there may be, with the faint faces
      * @returns null | {action:'skip', reason:'male-face' | 'not-alone', ...} | {action:'keep', reason:'female-face'}
      */
-    addFaceFrame(faces, now, people) {
+    addFaceFrame(faces, now, people, maybePeople) {
       if (this.decided) return null;
       if (!this.framesAnalyzed++) this.firstFrameAt = now;
       // any real detection, even a face too small to judge, means someone is there (idle rule)
@@ -249,6 +282,12 @@
       // (people: counted per video by the caller; two videos are a group chat, not this)
       this.people.push(people ?? peopleIn(usable));
       if (this.people.length > 12) this.people.shift();
+      this.maybePeople = [...this.maybePeople, maybePeople ?? people ?? peopleIn(usable, true)].slice(-3);
+      this.lookedMs = now - this.firstFrameAt;
+      if (usable.length > 1) {
+        const n = this.people[this.people.length - 1];
+        this.crowd = [...this.crowd, `${n}: ${usable.map((f) => `${Math.round(f.width)}px s${Math.round(100 * f.score)}${f.moved == null ? '' : ` moved ${f.moved.toFixed(2)}`} @${Math.round(f.x ?? 0)},${Math.round(f.y ?? 0)}`).join(' + ')}`].slice(-8);
+      }
       if (this.s.onlyAlone !== false && !this.keptByUser) {
         const [w, n] = this.femaleConfirmed ? [ALONE.lockedWindow, ALONE.lockedNeeded] : [ALONE.window, ALONE.needed];
         const recent = this.people.slice(-w);
@@ -260,7 +299,9 @@
       if (!usable.length) return null;
 
       this.lastFaceAt = now;
-      const young = usable.map((f) => f.young).filter((y) => y != null);
+      // (of the clear faces, if there are any: not a child's photo on the wall, or a pattern that only looks a little like a face)
+      const clear = clearFaces(usable);
+      const young = (clear.length ? clear : usable).map((f) => f.young).filter((y) => y != null);
       if (young.length && !this.keptByUser) {
         this.youngLooks = [...this.youngLooks, Math.max(...young)].slice(-YOUNG.window);
         if (this.youngLooks.length >= YOUNG.looks && this.youngScore >= YOUNG.skip) {
@@ -275,6 +316,7 @@
         // a real face is visible: the face decides, not the body
         this.bodyHistory = [];
         this.womanHistory = [];
+        this.someone = [];
       }
       if (this.locked) return null; // female confirmed: stay, whatever appears later
       const top = Math.max(...scores);
@@ -334,7 +376,9 @@
 
     /** Nobody else in her video lately (with onlyAlone off: always). */
     alone() {
-      return this.s.onlyAlone === false || this.people.slice(-3).every((p) => p < 2);
+      if (this.s.onlyAlone === false) return true;
+      const inDoubt = !this.femaleConfirmed && this.lookedMs < ALONE.doubtMs && this.maybePeople.some((p) => p >= 2);
+      return !inDoubt && this.people.slice(-3).every((p) => p < 2);
     }
 
     faceVisible(now) {
@@ -354,7 +398,7 @@
         !this.voiceVerdict && // the FIRST voice decides
         !this.locked &&
         this.framesAnalyzed >= 2 && // we've actually looked at the video for this stranger
-        !this.faceVisible(now) && // voice only matters while no face is visible
+        (!this.faceVisible(now) || this.faceUnclear) && // voice only matters while no face is visible, or nothing can be told from it
         this.femaleBy !== 'face' // already confirmed female by face: ignore voice
       );
     }
@@ -365,6 +409,8 @@
      */
     addVoiceVerdict(verdict, now) {
       if (!this.shouldListenToVoice(now)) return null;
+      // (a face is visible, but unclear: only a voice that is surely a man's counts)
+      if (this.faceVisible(now) && !(verdict.gender === 'male' && maleAgainstLooks(verdict))) return null;
       if (verdict.gender === 'male' && (this.lookedFemale || this.bodyFemale) && !maleAgainstLooks(verdict)) {
         this.voiceHeld = verdict; // keep listening: more of it, or a female voice, decides
         return null;
@@ -391,8 +437,8 @@
     idleMs(lastVoiceAt) {
       const ms = this.s.skipIdleMs;
       const talked = lastVoiceAt > -Infinity;
-      if (!ms || !(talked || this.lookedFemale)) return ms;
-      return Math.max(ms, this.s.skipIdleTalkedMs ?? 12000, talked && this.maybeFemaleVoice ? MAYBE_FEMALE_IDLE_MS : 0);
+      if (!ms || !(talked || this.lookedFemale || this.maybeWoman)) return ms;
+      return Math.max(ms, this.s.skipIdleTalkedMs ?? 12000, (talked && this.maybeFemaleVoice) || this.maybeWoman ? MAYBE_FEMALE_IDLE_MS : 0);
     }
 
     /**
@@ -423,6 +469,7 @@
       // a clearly female-looking person is there: she isn't "nobody" (no idle skip)
       if (p.woman >= BODY.presentMin) this.lastSomeoneAt = now;
       this.womanHistory = [...this.womanHistory, p.woman].slice(-BODY.window);
+      this.someone = [...this.someone, { ...(p.lean || p), none: p.none }].slice(-SOMEONE.window);
       if (this.lookedFemale) return null; // the face said more than hair and clothes can
       this.bodyHistory.push(p.man);
       if (this.bodyHistory.length > BODY.window) this.bodyHistory.shift();
@@ -461,6 +508,11 @@
       return averageMale(h) < MAYBE.male;
     }
 
+    /** A face, but still undecided after a while, and not a female looking one (see UNCLEAR_FACE). */
+    get faceUnclear() {
+      return !this.locked && !this.femaleConfirmed && !this.decided && this.history.length >= UNCLEAR_FACE.frames && averageMale(this.history) >= UNCLEAR_FACE.male;
+    }
+
     /** The face seen so far looked female (see LOOKED_FEMALE_FRAMES). */
     get lookedFemale() {
       const h = this.history.filter((f) => f.clear);
@@ -471,6 +523,14 @@
     get bodyFemale() {
       const h = this.womanHistory;
       return h.filter((p) => p >= BODY.presentMin).length >= Math.max(2, h.length / 2);
+    }
+
+    /** No face to be seen, but somebody is there who looks more like a woman than a man (see SOMEONE). */
+    get maybeWoman() {
+      const l = this.someone;
+      if (l.length < SOMEONE.looks) return false;
+      const mean = (k) => l.reduce((a, p) => a + p[k], 0) / l.length;
+      return mean('none') < SOMEONE.none && mean('woman') > mean('man');
     }
 
     /** Short machine-readable state for the HUD. */
@@ -554,5 +614,7 @@
   CRGA.surelyFemale = surelyFemale;
   CRGA.PartnerJudge = PartnerJudge;
   CRGA.peopleIn = peopleIn;
+  CRGA.clearFaces = clearFaces;
+  CRGA.FACE_STILL = ALONE.still;
   if (typeof module !== 'undefined' && module.exports) module.exports = CRGA;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

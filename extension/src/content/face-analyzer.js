@@ -52,7 +52,7 @@
   // This copy's own modules (an update re-defines CRGA.*: never touch a newer copy's models).
   const GN = CRGA.genderNet;
   const YN = CRGA.yunet;
-  const { precompile } = CRGA;
+  const { precompile, gently } = CRGA;
   let gen = 0; // bumped by dispose(): a load still in flight then gives up (it would keep its graphics memory)
 
   /** Frees every model of this copy (GPU memory); face.load() loads them again. */
@@ -124,7 +124,7 @@
     const alive = () => {
       if (my !== gen) throw new Error('face model load cancelled');
     };
-    loading = (async () => {
+    loading = gently(async () => {
       const fa = api();
       const base = chrome.runtime.getURL('models');
       try {
@@ -134,6 +134,7 @@
       }
       await fa.tf.ready();
       alive();
+      CRGA.step('graphics ready');
       neverWaitInVain();
       const nets = fa.nets;
       let det = detector;
@@ -181,7 +182,9 @@
       }
       face.detectorUsed = det; // what runs (yunet may have fallen back to ssd)
       face.usingModel = gm;
+      CRGA.step('faces: gender net ready');
       if (gm === 'crga') await precompileSizes([[640, 480]]);
+      CRGA.step('faces: prepared');
       alive();
       if (gm === 'faceapi') await run(canvas, det);
       else {
@@ -189,7 +192,7 @@
         const dim = document.createElement('canvas');
         dim.width = dim.videoWidth = 640;
         dim.height = dim.videoHeight = 480;
-        const g = dim.getContext('2d');
+        const g = dim.getContext('2d', { willReadFrequently: true }); // (or the page waits 0.3 s for the graphics card to draw it)
         const shade = g.createLinearGradient(0, 0, 640, 480);
         shade.addColorStop(0, '#333');
         shade.addColorStop(1, '#111');
@@ -205,8 +208,8 @@
       face.ready = true;
       face.error = null;
       // the other shapes a stranger's picture can have, in the background (an upright one comes from a phone)
-      if (gm === 'crga') precompileSizes([[640, 360], [480, 640], [360, 640]]);
-    })().catch((err) => {
+      if (gm === 'crga') gently(() => precompileSizes([[640, 360], [480, 640], [360, 640]]));
+    }).catch((err) => {
       if (my === gen) {
         face.error = err;
         loading = null;
@@ -224,12 +227,12 @@
     for (const [w, h] of sizes) {
       if (my !== gen) return;
       Object.assign(blank, { width: w, height: h });
-      await precompile(() => {
-        const px = T.browser.fromPixels(blank);
-        const x = px.toFloat();
-        const inputs = [px, brighten(T, x, 0, 60, 0.5), localContrast(T, x, 60, w, h), localContrast(T, x, 255, w, h)];
-        if (face.detectorUsed === 'yunet') return inputs.map((i) => YN.trace(i));
-      });
+      // (one after the other, or the page stands still for 0.1 s)
+      for (const input of [(x) => x, (x) => brighten(T, x.toFloat(), 0, 60, 0.5), (x) => localContrast(T, x.toFloat(), 60, w, h), (x) => localContrast(T, x.toFloat(), 255, w, h)]) {
+        if (my !== gen) return;
+        const picture = () => T.tidy(() => input(T.browser.fromPixels(blank)));
+        await precompile(face.detectorUsed === 'yunet' ? YN.parts(picture) : () => void picture());
+      }
     }
   }
 
@@ -309,10 +312,69 @@
     if (face.autoExposure && face.localNormalize && best(faces) < STRONG_FACE) {
       await tryPass(() => localContrast(T, T.browser.fromPixels(canvas).toFloat(), dim ? top - lo : 255, w, h));
     }
+    noteMoves(video, faces, w, h);
     const ms = performance.now() - t0;
     face.lastMs = ms;
     return { w, h, scale, dark: blackish && !faces.length, lowLight, brightness: Math.round(mean), ms, faces };
   };
+
+  // Several faces: do they all move, or is one of them a poster? Compared with a picture from up to a second ago
+  // (people hold still for a moment, too; only a poster still looks exactly the same then).
+  const earlier = document.createElement('canvas');
+  const ectx = earlier.getContext('2d', { willReadFrequently: true });
+  let earlierOf = null; // { video, at, movedAt }
+  const EARLIER_MS = 1000;
+  const ALL_STILL_MS = 1500;
+  const { FACE_STILL } = CRGA; // (decision.js)
+  /** Somebody new is on screen. */
+  face.forget = () => (earlierOf = null);
+  /**
+   * How far (in px) has what is in this part of the picture moved between two pictures? (Lucas-Kanade: the shift that explains
+   * the differences best.) Grain, more light, or a video that gets sharper change a poster as well, but don't move it.
+   */
+  function shift(was, now) {
+    const { width: w, height: h } = was;
+    const p = was.data;
+    const q = now.data;
+    const step = Math.max(1, Math.floor(w / 80)); // (a big face: not every pixel)
+    let xx = 0, xy = 0, yy = 0, xt = 0, yt = 0; // eslint-disable-line one-var
+    for (let y = 2; y < h - 2; y += step) {
+      for (let x = 2; x < w - 2; x += step) {
+        const i = 4 * (y * w + x) + 1; // (green: most of the brightness)
+        const gx = (p[i + 8] - p[i - 8] + q[i + 8] - q[i - 8]) / 8;
+        const gy = (p[i + 8 * w] - p[i - 8 * w] + q[i + 8 * w] - q[i - 8 * w]) / 8;
+        const t = q[i] - p[i];
+        xx += gx * gx;
+        xy += gx * gy;
+        yy += gy * gy;
+        xt += gx * t;
+        yt += gy * t;
+      }
+    }
+    const d = xx * yy - xy * xy;
+    return d > 1e-6 * xx * yy + 1 ? Math.hypot(yy * xt - xy * yt, xx * yt - xy * xt) / d : 0;
+  }
+  /** Adds to each face how far it has moved: `moved`, in px. Missing: not known (yet). */
+  function noteMoves(video, faces, w, h) {
+    if (faces.length < 2) return void (earlierOf = null);
+    const now = performance.now();
+    const same = earlierOf && earlierOf.video === video && earlier.width === w && earlier.height === h;
+    if (same) {
+      for (const f of faces) {
+        const [x, y] = [Math.max(0, Math.round(f.x)), Math.max(0, Math.round(f.y))];
+        const [bw, bh] = [Math.min(w - x, Math.round(f.width)), Math.min(h - y, Math.round(f.height))];
+        if (bw < 8 || bh < 8) continue;
+        f.moved = shift(ectx.getImageData(x, y, bw, bh), ctx.getImageData(x, y, bw, bh));
+      }
+      // (nobody moves at all: the video stands still, or it is a photo of several people. That says nothing about one of them)
+      if (faces.some((f) => f.moved >= FACE_STILL)) earlierOf.movedAt = now;
+      else if (now - earlierOf.movedAt > ALL_STILL_MS) for (const f of faces) delete f.moved;
+      if (now - earlierOf.at < EARLIER_MS) return;
+    }
+    if (!same) Object.assign(earlier, { width: w, height: h });
+    ectx.drawImage(canvas, 0, 0);
+    earlierOf = { video, at: now, movedAt: same ? earlierOf.movedAt : now };
+  }
 
   const brighten = (T, x, lo, range, gamma) => smooth(T, x, range).sub(lo).div(range).clipByValue(0, 1).pow(gamma).mul(255);
 
@@ -443,6 +505,16 @@
 
   face.ageOnly = false; // ask it only about the age
   face.tiebreak = null; // set by main.js to CRGA.bodyNet when the face tie-breaker is on and loaded
+  /** diagnostics: which graphics chip does the work */
+  face.graphics = function graphics() {
+    try {
+      const { gl } = FA.tf.backend().gpgpu;
+      const info = gl.getExtension('WEBGL_debug_renderer_info');
+      return `${info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : '?'}${gl.getExtension('KHR_parallel_shader_compile') ? '' : ' (compiles while the page waits)'}`;
+    } catch (_) {
+      return null;
+    }
+  };
   face.memory = () => api().tf.memory(); // diagnostics: GPU tensors held (leak check)
   CRGA.face = face;
 })();

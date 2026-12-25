@@ -36,7 +36,9 @@
   const isOurs = (el) => !!el.closest('[data-crga-ui]');
   const clickableAncestor = (el) => el.closest(CLICKABLE) || el;
 
-  function score(el) {
+  const isOff = (el) => el.disabled || attr(el, 'aria-disabled') === 'true';
+  /** @param off also count a button that can't be pressed right now */
+  function score(el, off) {
     if (isOurs(el) || !isVisible(el)) return -Infinity;
     const text = textOf(el);
     const label = `${attr(el, 'aria-label')} ${attr(el, 'title')} ${attr(el, 'data-testid')}`.trim();
@@ -48,19 +50,19 @@
     if (/next|skip/i.test(idCls)) s += 3;
     if (el.matches(CLICKABLE)) s += 2;
     if (NEGATIVE.test(text) || NEGATIVE.test(label)) s -= 20;
-    if (el.disabled || attr(el, 'aria-disabled') === 'true') s -= 20;
+    if (!off && isOff(el)) s -= 20;
     if (text.length > 40) s -= 8;
     return s;
   }
 
-  function findHeuristic() {
+  function findHeuristic(off) {
     // Needs real evidence (a "Next"/"Skip" text or label): a class name alone is not enough,
     // so we never click e.g. a promo-carousel arrow.
     let best = null;
     let bestScore = 5;
     let bestArea = Infinity;
     for (const el of document.querySelectorAll(CANDIDATES)) {
-      const sc = score(el);
+      const sc = score(el, off);
       if (sc === -Infinity) continue;
       const r = el.getBoundingClientRect();
       const area = r.width * r.height;
@@ -122,10 +124,15 @@
 
   /**
    * @param last the button pressed a moment ago, when this is a second try (its text may have changed)
-   * @returns {ok:boolean, how:string, el, rect} el / rect: the button and where it was when pressed
+   * @returns {ok:boolean, how:string, el, rect, busy} el / rect: the button and where it was when pressed. busy: it is there,
+   *   but the site has switched it off for a moment ("Skip: Connecting"): try again soon
    */
   function skip(settings, last) {
     const el = find() || (last && isVisible(last) ? last : null);
+    if (!(settings && settings.skipKey)) {
+      const off = el ? isOff(el) : findHeuristic(true);
+      if (off) return { ok: false, busy: true, el: null, rect: null, how: 'the Next button is switched off right now' };
+    }
     const rect = el ? el.getBoundingClientRect() : null; // before the press: the site may hide it
     if (el) press(el);
     if (settings && settings.skipKey) sendKey(settings.skipKey);

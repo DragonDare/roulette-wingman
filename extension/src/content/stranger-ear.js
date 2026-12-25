@@ -47,10 +47,21 @@
     return Math.sqrt(s / x.length);
   };
 
+  let files = null;
+  /** Loads the models. Ahead of time, or the first stranger without a face has gone as "nobody there" before anybody listened. */
+  ear.prepare = () =>
+    (files ||= (async () => {
+      const bin = async (f) => (await fetch(chrome.runtime.getURL(`models/${f}`))).arrayBuffer();
+      head = new W.SpeechHead(await bin('kws_speech.bin'));
+      ear.voice ||= await bin('voice_net.bin').then((b) => new CRGA.VoiceNet(b)).catch((e) => (console.warn('[GenderFilter] no voice model, going by the pitch', e), null));
+      await CRGA.spotter.prepare();
+    })().catch((e) => {
+      files = null;
+      throw e;
+    }));
+
   async function start(track) {
-    const bin = async (f) => (await fetch(chrome.runtime.getURL(`models/${f}`))).arrayBuffer();
-    if (!head) head = new W.SpeechHead(await bin('kws_speech.bin'));
-    ear.voice ||= await bin('voice_net.bin').then((b) => new CRGA.VoiceNet(b)).catch((e) => (console.warn('[GenderFilter] no voice model, going by the pitch', e), null));
+    await ear.prepare();
     const listener = await CRGA.spotter.listener((data, off) => head.speech(data, off));
     if (disposed) return;
     ctx ||= new AudioContext({ sampleRate: W.RATE });
@@ -137,6 +148,9 @@
       .finally(() => (starting = false));
   };
   ear.working = () => !!on && ctx.state === 'running' && performance.now() - ranAt < 1500;
+
+  /** On its way: it is being loaded, or connected to this stranger. */
+  ear.starting = () => starting;
 
   ear.forget = () => ear.voice && ear.voice.reset();
   ear.coming = () => !ear.error && performance.now() - askedAt < COMING_MS;

@@ -13,7 +13,7 @@
   const CRGA = (globalThis.CRGA = globalThis.CRGA || {});
 
   const net = { ready: false, spec: null, weights: null, error: null };
-  const { precompile } = CRGA; // (kept: an update re-defines CRGA.*, with another TF.js)
+  const { precompile, gpuDone } = CRGA; // (kept: an update re-defines CRGA.*, with another TF.js)
   let loading = null;
   let gen = 0; // bumped by unload(): a load still in flight then gives up
 
@@ -24,16 +24,17 @@
 
   /** IEEE half -> float32 */
   function halfToFloat(u16) {
-    const out = new Float32Array(u16.length);
-    for (let i = 0; i < u16.length; i++) {
-      const h = u16[i];
-      const s = h & 0x8000 ? -1 : 1;
-      const e = (h >> 10) & 0x1f;
+    // (all 65,536 possible numbers once, then only looked up: 2 million one by one held up the page for 0.2 s)
+    const table = new Float32Array(65536);
+    for (let h = 0; h < 32768; h++) {
+      const e = h >> 10;
       const f = h & 0x3ff;
-      if (e === 0) out[i] = s * 2 ** -14 * (f / 1024);
-      else if (e === 31) out[i] = f ? NaN : s * Infinity;
-      else out[i] = s * 2 ** (e - 15) * (1 + f / 1024);
+      const v = e === 0 ? 2 ** -14 * (f / 1024) : e === 31 ? (f ? NaN : Infinity) : 2 ** (e - 15) * (1 + f / 1024);
+      table[h] = v;
+      table[h | 0x8000] = -v;
     }
+    const out = new Float32Array(u16.length);
+    for (let i = 0; i < u16.length; i++) out[i] = table[u16[i]];
     return out;
   }
 
@@ -49,6 +50,7 @@
       const spec = await (await fetch(base + 'crga_gender.json')).json();
       const buf = await (await fetch(base + spec.weightsFile)).arrayBuffer();
       const all = spec.dtype === 'float16' ? halfToFloat(new Uint16Array(buf)) : new Float32Array(buf);
+      await new Promise((r) => setTimeout(r, 0)); // (the page's turn, between two things that take a moment)
       alive();
       const T = tf();
       const take = (ref, shape) => T.tensor(all.subarray(ref[0], ref[0] + ref[1]), shape, 'float32');
@@ -65,9 +67,22 @@
       net.crop = spec.crop; // how the face box is turned into the network's input square
       net.bias = (spec.calibration && spec.calibration.bias) || 0; // calibrated to the 75 % male threshold
       cropCanvas.width = cropCanvas.height = net.size;
-      await precompile(() => look(true));
+      // both in parts: 130 programs, and all weights, in one go made the page stand still for up to 0.5 s
+      const parts = [() => ({ h: standardised(cropped(true)), saved: [] })];
+      for (let i = 0; i < net.layers.length; i += 5) parts.push((s) => through(net.layers.slice(i, i + 5), s));
+      parts.push((s) => result(s.h));
+      await precompile(parts);
       alive();
-      // warm-up (weights to the graphics card), exactly as classify() is used later
+      // warm-up: the weights go to the graphics card
+      let s;
+      for (const part of parts) {
+        const before = s;
+        s = T.tidy(() => part(before));
+        await gpuDone();
+        alive();
+      }
+      T.dispose(s);
+      // ... and once exactly as classify() is used later
       const c = document.createElement('canvas');
       c.width = c.height = net.size;
       c.getContext('2d').fillRect(0, 0, c.width, c.height);
@@ -87,13 +102,25 @@
   /** x: [n, S, S, 3] float32 in 0..255  ->  [n] P(male) */
   function forward(x) {
     const T = tf();
+    return T.tidy(() => result(through(net.layers, { h: standardised(x), saved: [] }).h));
+  }
+  /** per-image standardisation (brightness / contrast invariant): same as training */
+  function standardised(x) {
+    const T = tf();
     return T.tidy(() => {
-      // per-image standardisation (brightness / contrast invariant): same as training
-      let h = x.div(255);
+      const h = x.div(255);
       const { mean, variance } = T.moments(h, [1, 2, 3], true);
-      h = h.sub(mean).div(variance.add(1e-4).sqrt());
-      const stack = [];
-      for (const l of net.layers) {
+      return h.sub(mean).div(variance.add(1e-4).sqrt());
+    });
+  }
+  const result = (h) => TF.tidy(() => TF.sigmoid(h.reshape([-1]).add(net.bias || 0)));
+  /** Some of the layers. @param state { h: the picture so far, saved: results that a later layer adds to its own } (used up) */
+  function through(layers, state) {
+    const T = tf();
+    return T.tidy(() => {
+      let { h } = state;
+      const stack = [...state.saved];
+      for (const l of layers) {
         const from = h;
         if (l.op === 'conv') {
           // (convolution, bias and activation in one step on the graphics card)
@@ -113,7 +140,7 @@
         // give its memory to the next layers (otherwise all layers' results are kept until the end)
         if (h !== from && !stack.includes(from)) from.dispose();
       }
-      return T.sigmoid(h.reshape([-1]).add(net.bias || 0));
+      return { h, saved: stack };
     });
   }
 
@@ -133,11 +160,11 @@
   const cropCtx = cropCanvas.getContext('2d', { willReadFrequently: true });
 
   /** The face on cropCanvas (flip: and its mirror image) -> P(male) of each, still on the graphics card */
-  const look = (flip) =>
+  const look = (flip) => TF.tidy(() => forward(cropped(flip)));
+  const cropped = (flip) =>
     TF.tidy(() => {
-      let x = TF.browser.fromPixels(cropCanvas).toFloat().expandDims(0);
-      if (flip) x = TF.concat([x, x.reverse(2)], 0);
-      return forward(x);
+      const x = TF.browser.fromPixels(cropCanvas).toFloat().expandDims(0);
+      return flip ? TF.concat([x, x.reverse(2)], 0) : x;
     });
 
   /**

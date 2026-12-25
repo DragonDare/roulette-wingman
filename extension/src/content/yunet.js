@@ -49,10 +49,12 @@
   };
 
   /** x: [1, H, W, 3] BGR 0-255 (H, W multiples of 32) -> { cls_8: [1,h,w,1], ... } */
-  function forward(x) {
+  const forward = (x) => TF.tidy(() => results(through(net.layers, { input: x })));
+  /** Some of the layers. @param before what the layers before them have left, by name @returns what the next ones need */
+  function through(layers, before) {
     return TF.tidy(() => {
-      const t = { input: x };
-      for (const l of net.layers) {
+      const t = { ...before };
+      for (const l of layers) {
         if (l.op === 'conv' || l.op === 'dw') {
           // (convolution, bias and activation in one step on the graphics card)
           const conv = l.op === 'conv' ? TF.fused.conv2d : TF.fused.depthwiseConv2d;
@@ -63,12 +65,18 @@
           const s = t[l.in].shape;
           t[l.out] = TF.image.resizeNearestNeighbor(t[l.in], [s[1] * 2, s[2] * 2]);
         } else if (l.op === 'add') t[l.out] = TF.add(t[l.a], t[l.b]);
-        for (const n of l.done) t[n].dispose();
+        for (const n of l.done) {
+          t[n].dispose();
+          delete t[n];
+        }
       }
-      const out = {};
-      for (const [name, o] of Object.entries(net.outputs)) out[name] = o.sigmoid ? TF.sigmoid(t[o.t]) : t[o.t];
-      return out;
+      return t;
     });
+  }
+  function results(t) {
+    const out = {};
+    for (const [name, o] of Object.entries(net.outputs)) out[name] = o.sigmoid ? TF.sigmoid(t[o.t]) : t[o.t];
+    return out;
   }
 
   // Always the same input size (640x480, or 480x640 for an upright picture; smaller pictures are
@@ -76,8 +84,12 @@
   const inputSize = (h, w) => [Math.max(Math.ceil(h / 32) * 32, w >= h ? 480 : 640), Math.max(Math.ceil(w / 32) * 32, w >= h ? 640 : 480)];
   /** RGB picture [h, w, 3] -> network input [1, H, W, 3], BGR */
   const prepare = (rgb, H, W) => TF.tidy(() => TF.pad(TF.reverse(rgb.toFloat(), 2), [[0, H - rgb.shape[0]], [0, W - rgb.shape[1]], [0, 0]]).expandDims(0));
-  /** What detect() calculates for a picture of this size (for CRGA.precompile). @param rgb tensor [h, w, 3] */
-  net.trace = (rgb) => pack(forward(prepare(rgb, ...inputSize(rgb.shape[0], rgb.shape[1]))));
+  /** What detect() calculates (for CRGA.precompile), in parts. @param picture () => the picture, tensor [h, w, 3] */
+  net.parts = (picture) => {
+    const parts = [() => ({ rgb: picture() }), ({ rgb }) => ({ input: prepare(rgb, ...inputSize(rgb.shape[0], rgb.shape[1])) })];
+    for (let i = 0; i < net.layers.length; i += 12) parts.push((t) => through(net.layers.slice(i, i + 12), t));
+    return [...parts, (t) => pack(results(t))];
+  };
 
   // The 12 results as one table: a row for each place in the picture (stride 8, then 16, then 32), the
   // columns are cls, obj, bbox (4), kps (10). Each result fetched from the graphics card costs a wait

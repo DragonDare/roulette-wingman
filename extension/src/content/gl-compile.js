@@ -6,9 +6,11 @@
  * driver can compile many at the same time, in the background (KHR_parallel_shader_compile). So
  * trace(), a function that runs a model once on empty input, is run without calculating anything,
  * just to collect the programs; then wait until the driver is done with them (14 s -> 2-3 s).
- * If it returns its results (tensors), the programs that fetch them from the graphics card are included.
+ * If it returns its results (a tensor or a list of them), the programs that fetch them from the graphics card are included.
  *
  *   await CRGA.precompile(() => forward(zeros));    // false: not possible here, nothing happened
+ *   await CRGA.precompile([first, second, third]);  // in parts (each gets what the one before returned): the page has its turn
+ *                                                      in between. Going through 130 programs in one go took up to 0.5 s
  */
 (function () {
   const CRGA = (globalThis.CRGA = globalThis.CRGA || {});
@@ -17,6 +19,25 @@
   const KEEP = 'WEBGL_DELETE_TEXTURE_THRESHOLD';
   const STUCK_MS = 4000; // no program done for so long: give up waiting (each is then finished when it's needed)
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  /**
+   * For loading: hands every step over to the graphics process at once. All steps of a model in one go kept it busy for up to
+   * 1.2 s on a Mac (each program is only finished there when it's first used), and nothing else in the browser is drawn then.
+   * Not for the checks later: they would take a third longer.
+   */
+  let loads = 0;
+  /** Diagnostics: what was loaded or prepared when, [ms since the page was opened, what]. (Which step made the page stand still?) */
+  const steps = [];
+  CRGA.step = (what) => steps.length < 150 && steps.push([Math.round(performance.now()), what]);
+  CRGA.steps = steps;
+  CRGA.gently = async function gently(work) {
+    const inSteps = (yes) => TF && TF.env().set('WEBGL_FLUSH_THRESHOLD', yes ? 0.001 : -1);
+    if (!loads++) inSteps(true);
+    try {
+      return await work();
+    } finally {
+      if (!--loads) inSteps(false);
+    }
+  };
   /** Lets the page do its work in between (not a timer: those take 1 s each in a covered window). */
   const breathe = () =>
     new Promise((r) => {
@@ -46,7 +67,10 @@
     const get = b.getAndSaveBinary;
     b.getAndSaveBinary = function getAndSaveBinary(key, make) {
       const p = get.call(this, key, make);
-      if (unfinished(p) && !TF.env().getBool(FLAG)) finish(b, { [key]: p });
+      if (unfinished(p)) {
+        if (TF.env().getBool(FLAG)) this.gpgpu.gl.flush(); // (each on its own: 100 in one go kept the graphics process from drawing anything else)
+        else finish(b, { [key]: p });
+      }
       return p;
     };
   }
@@ -54,9 +78,34 @@
   /**
    * Runs trace() without calculating: TF.js then only makes the programs. It would still take graphics
    * memory for every result and move all weights there (1 GB for the body model), so it's given
-   * stand-ins, which are never drawn to. (All of this happens in one go: no real check comes in between.)
+   * stand-ins, which are never drawn to. (Each part happens in one go: no real check comes in between.)
    */
-  function dryRun(b, trace) {
+  async function dryRun(b, trace) {
+    if (!Array.isArray(trace)) return dryPart(b, trace);
+    let last;
+    try {
+      for (const part of trace) {
+        if (b.disposed || b.gpgpu.gl.isContextLost()) return;
+        if (part === trace[trace.length - 1]) return dryPart(b, () => part(last)); // (its results are fetched: that needs programs, too)
+        dryPart(b, () => {
+          const before = last;
+          last = undefined;
+          last = TF.tidy(() => part(before));
+          forget(before, last);
+          return undefined;
+        }, true);
+        await breathe();
+      }
+    } finally {
+      if (last) dryPart(b, () => (forget(last), undefined));
+    }
+  }
+  /** Frees the tensors in `old` that are not in `now`, too. */
+  function forget(old, now) {
+    const kept = new Set(TF.tensor_util.getTensorsInContainer(now || []));
+    for (const t of TF.tensor_util.getTensorsInContainer(old || [])) if (!kept.has(t) && !t.isDisposed) t.dispose();
+  }
+  function dryPart(b, trace, keep) {
     const tm = b.textureManager;
     rememberKinds(tm); // (before anything is replaced here, or it would be lost with it)
     const own = [tm, b.gpgpu].map((o) => Object.getOwnPropertyDescriptors(o));
@@ -68,9 +117,11 @@
     };
     b.gpgpu.uploadDenseMatrixToTexture = b.gpgpu.uploadPixelDataToTexture = () => {};
     try {
-      TF.tidy(() => {
+      if (keep) trace();
+      else TF.tidy(() => {
         const results = trace();
-        for (const t of results ? [].concat(results) : []) b.disposeIntermediateTensorInfo(b.decode(t.dataId)); // (as read() does)
+        // (one result, or a list of them. Anything else isn't fetched)
+        for (const t of results instanceof TF.Tensor ? [results] : Array.isArray(results) ? results : []) b.disposeIntermediateTensorInfo(b.decode(t.dataId)); // (as read() does)
       });
     } finally {
       TF.env().set(FLAG, false);
@@ -88,7 +139,7 @@
     if (!gl.fenceSync) return true; // (WebGL 1)
     const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
     gl.flush();
-    for (const t0 = performance.now(); performance.now() - t0 < 2 * STUCK_MS; await sleep(15)) {
+    for (const t0 = performance.now(); performance.now() - t0 < 2 * STUCK_MS; await sleep(4)) {
       if (gl.isContextLost()) return false;
       const s = gl.clientWaitSync(fence, 0, 0); // (doesn't wait: only looks)
       if (s === gl.ALREADY_SIGNALED || s === gl.CONDITION_SATISFIED) {
@@ -99,18 +150,21 @@
     return false;
   }
 
+  /** Waits until the graphics card has done everything so far, without fetching a result (that needs programs of its own). */
+  CRGA.gpuDone = () => queueDone(TF.backend().gpgpu.gl);
+
   /** Never fails: whatever couldn't be prepared is compiled when it's needed, as without this. */
-  CRGA.precompile = (trace) =>
+  const CRGA_precompile = (CRGA.precompile = (trace) =>
     precompile(trace).catch((e) => {
       console.debug('[GenderFilter] precompiling failed', e);
       return false;
-    });
+    }));
   async function precompile(trace) {
     const b = TF && TF.getBackend() === 'webgl' ? TF.backend() : null;
     const ext = b && b.gpgpu && b.gpgpu.parallelCompilationExtension;
     if (!ext || !b.binaryCache || !b.getAndSaveBinary || !b.getUniformLocations || !b.checkCompileCompletion || !b.decode || !b.disposeIntermediateTensorInfo) return false;
     guard(b);
-    dryRun(b, trace);
+    await dryRun(b, trace);
     const gl = b.gpgpu.gl;
     const programs = Object.entries(b.binaryCache).filter(([, p]) => unfinished(p));
     if (!(await queueDone(gl))) return false;
@@ -203,6 +257,7 @@
         return TF.matMul(TF.softmax(TF.matMul(q, h, false, true).mul(0.05)), h);
       });
     try {
+      await CRGA_precompile(() => [small(), half(small)]); // (or the page stands still until they're compiled: 0.7 s)
       const [a, b] = [small(), half(small)];
       const [x, y] = await Promise.all([a.data(), b.data()]);
       TF.dispose([a, b]);

@@ -17,7 +17,7 @@
   const TF = globalThis.faceapi && globalThis.faceapi.tf; // the TF.js loaded with this file
 
   const net = { ready: false, error: null };
-  const { precompile, frugal, half, checkHalf, precision } = CRGA; // (kept: an update re-defines CRGA.*, with another TF.js)
+  const { precompile, frugal, half, checkHalf, precision, gpuDone, gently, step: note } = CRGA; // (kept: an update re-defines CRGA.*, with another TF.js)
   let loading = null;
   let gen = 0; // bumped by dispose(): a load still in flight then gives up
   let canvas = null;
@@ -32,16 +32,9 @@
     const alive = () => {
       if (my !== gen) throw new Error('body model load cancelled');
     };
-    loading = (async () => {
+    loading = gently(async () => {
       const base = chrome.runtime.getURL('models/');
       const spec = await (await fetch(base + 'clip_body.json')).json();
-      const parts = await Promise.all(spec.files.int8.map((f) => fetch(base + f).then((r) => r.arrayBuffer())));
-      const i8 = new Int8Array(parts.reduce((a, p) => a + p.byteLength, 0));
-      let o = 0;
-      for (const p of parts) {
-        i8.set(new Int8Array(p), o);
-        o += p.byteLength;
-      }
       const f32 = new Float32Array(await (await fetch(base + spec.files.float32)).arrayBuffer());
       // last step of the face double-check (optional file: without it, only the body check is available)
       const faceSpec = await fetch(base + 'clip_face.json')
@@ -52,63 +45,77 @@
         .then((r) => (r.ok ? r.json() : null))
         .catch(() => null);
       alive();
-      const made = []; // every tensor made so far (freed if the load is cancelled)
-      const keep = (t) => (made.push(t), t);
-      const get = (name) => {
+      /** one of the model's weights. @param bytes the big ones, as they are in the file */
+      const weight = (name, bytes) => {
         const t = spec.tensors[name];
-        if (t.f) return keep(TF.tensor(f32.slice(t.f[0], t.f[0] + prod(t.f[1])), t.f[1], 'float32'));
-        const [off, shape] = t.q;
-        const rows = shape[0];
-        const cols = prod(shape) / rows;
-        const sc = f32.subarray(t.scale[0], t.scale[0] + rows);
-        const out = new Float32Array(rows * cols);
-        for (let r = 0; r < rows; r++) {
-          const s = sc[r];
-          const b = off + r * cols;
-          for (let c = 0; c < cols; c++) out[r * cols + c] = i8[b + c] * s;
-        }
-        return keep(TF.tensor(out, shape, 'float32'));
+        if (t.f) return TF.tensor(f32.slice(t.f[0], t.f[0] + prod(t.f[1])), t.f[1], 'float32');
+        return unpack(bytes, t.q[1], f32.slice(t.scale[0], t.scale[0] + t.q[1][0]));
       };
-      const W = {};
-      W.patch = keep(convFilter(get('patch')));
-      for (const n of ['cls', 'pos', 'ln_pre.w', 'ln_pre.b', 'ln_post.w', 'ln_post.b', 'proj', 'text']) W[n] = get(n);
-      W.layers = [];
-      for (let i = 0; i < spec.layers; i++) {
-        const L = {};
-        for (const n of ['ln1.w', 'ln1.b', 'ln2.w', 'ln2.b', 'q.w', 'q.b', 'k.w', 'k.b', 'v.w', 'v.b', 'out.w', 'out.b', 'fc1.w', 'fc1.b', 'fc2.w', 'fc2.b']) L[n] = get(`${i}.${n}`);
-        W.layers.push(L);
-        await new Promise((r) => setTimeout(r, 0)); // one layer at a time: the page stays smooth
-        if (my !== gen) {
-          TF.dispose(made.filter((t) => !t.isDisposed));
-          alive();
+      const assemble = (get, layers = spec.layers) => {
+        const W = { layers: Array.from({ length: layers }, (_, i) => Object.fromEntries(LAYER.map((n) => [n, get(`${i}.${n}`)]))) };
+        for (const n of ['patch', 'cls', 'pos', 'ln_pre.w', 'ln_pre.b', 'ln_post.w', 'ln_post.b', 'proj', 'text']) W[n] = get(n);
+        if (faceSpec) {
+          const rows = [faceSpec.head, faceSpec.young].filter(Boolean);
+          W.faceHead = TF.tensor(rows.flatMap((r) => r.w), [rows.length, rows[0].w.length], 'float32');
+          W.faceBias = TF.tensor(rows.map((r) => r.b), [rows.length], 'float32');
         }
-      }
-      if (faceSpec) {
-        const rows = [faceSpec.head, faceSpec.young].filter(Boolean);
-        W.faceHead = keep(TF.tensor(rows.flatMap((r) => r.w), [rows.length, rows[0].w.length], 'float32'));
-        W.faceBias = keep(TF.tensor(rows.map((r) => r.b), [rows.length], 'float32'));
-        net.face = faceSpec;
-      }
-      if (head) {
-        W.head = keep(TF.tensor(head.w.flat(), [3, head.w[0].length], 'float32'));
-        W.headBias = keep(TF.tensor(head.b, [3], 'float32'));
-        net.shift = head.shift;
-      }
-      net.W = W;
+        if (head) {
+          W.head = TF.tensor(head.w.flat(), [3, head.w[0].length], 'float32');
+          W.headBias = TF.tensor(head.b, [3], 'float32');
+        }
+        return W;
+      };
+      net.face = faceSpec;
+      net.shift = head && head.shift;
       net.spec = spec;
       net.groupIdx = spec.groups.map((g) => spec.promptGroup.map((pg, j) => (pg === spec.groups.indexOf(g) ? j : -1)).filter((j) => j >= 0));
       canvas = document.createElement('canvas');
       canvas.width = canvas.height = spec.size;
       ctx = canvas.getContext('2d', { willReadFrequently: true });
+      note('body: files read');
       await checkHalf();
       alive();
-      await precompile(() => {
-        const e = embed(picture());
-        return [answer(e), ...(net.face ? [faceHead(e, W)] : [])];
-      });
+      // first what unpacks the weights, then, while they come in, the rest
+      // (nothing is moved or calculated yet: only their shapes matter. All layers are alike: one is enough. A few at a time)
+      const shapesOf = (names) => Array.from({ length: Math.ceil(names.length / 4) }, (_, i) => (have = {}) => ({ ...have, ...Object.fromEntries(names.slice(4 * i, 4 * i + 4).map((n) => [n, weight(n, new Uint8Array(4))])) }));
+      const oneLayer = Object.keys(spec.tensors).filter((n) => !/^\d/.test(n) || /^0\./.test(n));
+      await precompile(shapesOf(oneLayer.filter((n) => spec.tensors[n].q)));
       alive();
-      // warm-up: moves the weights to the graphics card
-      const warm = TF.zeros([1, spec.size, spec.size, 3]);
+      note('body: unpacking prepared');
+      const compiled = precompile([
+        ...shapesOf(oneLayer),
+        (have) => ({ W: assemble((name) => have[name], 1), h: picture() }),
+        ...[0, 1, 2, 3].map((i) => ({ W, h }) => ({ W, h: half(() => steps(W)[i](h)) })),
+        ({ W, h }) => [answer(h, W), ...(net.face ? [faceHead(h, W)] : [])],
+      ]);
+      // the weights, in small pieces: 88 MB at once made the browser clean up its memory for 0.5 s
+      const read = reader(spec.files.int8.map((f) => base + f));
+      const made = new Map();
+      const onTheWay = [];
+      try {
+        const names = Object.keys(spec.tensors);
+        for (const name of names.filter((n) => spec.tensors[n].q).sort((a, b) => spec.tensors[a].q[0] - spec.tensors[b].q[0])) {
+          const bytes = await read(prod(spec.tensors[name].q[1]));
+          alive();
+          made.set(name, weight(name, bytes));
+          onTheWay.push(gpuDone());
+          // (at most three at once: more, and the next one has to wait for room, and the page with it)
+          if (onTheWay.length > 2) await onTheWay.shift();
+          await new Promise((r) => setTimeout(r, 0)); // (the page's turn)
+          if (/fc2|patch|proj/.test(name)) note(`body: ${name}`);
+        }
+        alive();
+        for (const name of names) if (!made.has(name)) made.set(name, weight(name));
+      } catch (e) {
+        TF.dispose([...made.values()]);
+        throw e;
+      }
+      const W = (net.W = assemble((name) => made.get(name)));
+      await compiled;
+      alive();
+      note('body: prepared');
+      // warm-up, step by step
+      const warm = picture();
       const e = await warmUp(warm, alive).finally(() => warm.dispose());
       if (net.face) {
         // also compile the face double-check's last steps (so its first real use is fast)
@@ -121,7 +128,7 @@
       await net.classify(canvas); // the remaining steps, as they are used later
       alive();
       net.ready = true;
-    })().catch((err) => {
+    }).catch((err) => {
       if (my === gen) {
         net.error = err;
         loading = null;
@@ -131,14 +138,89 @@
     return loading;
   };
 
-  /** [768, 3, 32, 32] -> [32, 32, 3, 768], the order TF.js wants (here, not on the graphics card: faster for once) */
-  function convFilter(t) {
-    const [n, c, h, w] = t.shape;
-    const from = t.dataSync();
-    t.dispose();
-    const to = new Float32Array(from.length);
+  const LAYER = ['ln1.w', 'ln1.b', 'ln2.w', 'ln2.b', 'q.w', 'q.b', 'k.w', 'k.b', 'v.w', 'v.b', 'out.w', 'out.b', 'fc1.w', 'fc1.b', 'fc2.w', 'fc2.b'];
+
+  /** Files read one after the other, as they come in. @returns (n) => the next n bytes */
+  function reader(urls) {
+    let from = null;
+    let rest = new Uint8Array(0);
+    let next = 0;
+    return async function read(n) {
+      const out = new Uint8Array(n);
+      for (let have = 0; have < n; ) {
+        if (!rest.length) {
+          if (!from) {
+            if (next >= urls.length) throw new Error('the body model file is too short');
+            const r = await fetch(urls[next++]);
+            if (!r.ok) throw new Error(`the body model file is missing (${r.status})`);
+            from = r.body.getReader();
+          }
+          const { done, value } = await from.read();
+          if (done) from = null;
+          else rest = value;
+          continue;
+        }
+        const k = Math.min(n - have, rest.length);
+        out.set(rest.subarray(0, k), have);
+        rest = rest.subarray(k);
+        have += k;
+      }
+      return out;
+    };
+  }
+
+  function turned(from, [n, c, h, w]) {
+    const to = new Uint8Array(from.length);
     for (let i = 0, a = 0; i < n; i++) for (let j = 0; j < c; j++) for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) to[((y * w + x) * c + j) * n + i] = from[a++];
-    return TF.tensor(to, [h, w, c, n], 'float32');
+    return to;
+  }
+  /**
+   * Weights as they are in the file (whole numbers from -128 to 127, with one factor per row; for the first step per column) ->
+   * the numbers to calculate with. The graphics card does it: they go there as if they were a picture, four in a pixel, a
+   * quarter of the size of the finished numbers, and the page has nothing to calculate. One small program of our own: with TF.js's
+   * (picture, reshape, subtract, multiply) a Mac needed 0.5 s to prepare each reshape, and the page stood still.
+   */
+  function unpack(bytes, shape, factors) {
+    // the first step's weights [768, 3, 32, 32] -> [32, 32, 3, 768], the order TF.js wants
+    const first = shape.length === 4;
+    if (first && bytes.length > 4) bytes = turned(bytes, shape);
+    const [rows, cols] = first ? [prod(shape) / shape[0], shape[0]] : shape;
+    const out = first ? [shape[2], shape[3], shape[1], shape[0]] : shape;
+    const b = TF.backend();
+    if (!b.runWebGLProgram || TF.env().getNumber('WEBGL_VERSION') !== 2) {
+      const x = new Float32Array(rows * cols);
+      const small = new Int8Array(bytes.buffer);
+      for (let i = 0; i < small.length; i++) x[i] = small[i] * factors[first ? i % cols : Math.floor(i / cols)];
+      return TF.tensor(x, out, 'float32');
+    }
+    // (a pixel of the result holds four numbers: two next to each other, and the two below them)
+    const userCode = `
+      vec4 four(int x, int y) {
+        vec4 v = floor(texelFetch(A, ivec2(x, y), 0) * 255. + 0.5);
+        return v - 256. * step(127.5, v);
+      }
+      void main() {
+        ${first ? 'ivec4' : 'ivec2'} at = getOutputCoords();
+        int row = ${first ? `(at.x * ${out[1]} + at.y) * ${out[2]} + at.z` : 'at.x'};
+        int col = ${first ? 'at.w' : 'at.y'};
+        bool below = ${first ? `at.z + 1 < ${out[2]}` : `row + 1 < ${rows}`};
+        vec4 a = four(col / 4, row);
+        vec4 b = below ? four(col / 4, row + 1) : vec4(0.);
+        vec4 v = col % 4 == 0 ? vec4(a.xy, b.xy) : vec4(a.zw, b.zw);
+        setOutput(v * ${first ? 'vec2(getF(col), getF(col + 1)).xyxy' : `vec2(getF(row), below ? getF(row + 1) : 0.).xxyy`});
+      }`;
+    return half(() =>
+      frugal(() =>
+        TF.tidy(() => {
+          const pixels = b.makeTensorInfo([rows, cols / 4], 'int32');
+          b.texData.get(pixels.dataId).usage = 2; // (TF.js's number for "a picture": 4 x 8 bits)
+          b.gpgpu.uploadPixelDataToTexture(b.getTexture(pixels.dataId), { data: bytes, width: cols / 4, height: rows });
+          const r = b.runWebGLProgram({ variableNames: ['A', 'F'], packedInputs: false, packedOutput: true, outputShape: out, userCode }, [pixels, TF.tensor1d(factors)], 'float32');
+          b.disposeIntermediateTensorInfo(pixels);
+          return TF.engine().makeTensorFromTensorInfo(r);
+        }),
+      ),
+    );
   }
 
   function layerNorm(x, w, b) {
@@ -151,8 +233,8 @@
   const faceHead = (e, W) => TF.tidy(() => TF.matMul(e, W.faceHead, false, true).squeeze([0]).add(W.faceBias));
 
   /** The network in small steps (so that loading can pause between them): input -> steps -> embedding */
-  function steps() {
-    const { W, spec } = net;
+  function steps(W) {
+    const { spec } = net;
     const D = spec.width;
     const H = spec.heads;
     const hd = D / H;
@@ -191,9 +273,9 @@
   }
 
   /** x: [1, 224, 224, 3] normalised -> [1, 512] unit-length image embedding */
-  const embed = (x) =>
+  const embed = (x, W = net.W) =>
     TF.tidy(() =>
-      steps().reduce((h, step) => {
+      steps(W).reduce((h, step) => {
         const next = half(() => TF.tidy(() => step(h)));
         if (h !== x) h.dispose(); // (its memory goes to the next steps)
         return next;
@@ -201,19 +283,19 @@
     );
 
   /**
-   * The first run moves 350 MB of weights to the graphics card (and compiles the shaders, if that
-   * couldn't be done before). In one go that blocks the page's face checks for a while, so it's
-   * done step by step with pauses.
+   * The first run compiles the shaders, if that couldn't be done before. In one go that blocks the page
+   * and its face checks for a while, so it's done step by step with pauses.
    */
   async function warmUp(x, alive) {
     let h = x;
     try {
-      for (const step of steps()) {
+      for (const step of steps(net.W)) {
         const next = frugal(() => half(() => TF.tidy(() => step(h))));
         if (h !== x) h.dispose();
         h = next;
-        await h.data();
-        await new Promise((r) => setTimeout(r, 15));
+        await gpuDone();
+        note('body: step');
+        await new Promise((r) => setTimeout(r, 0)); // (the page's turn)
         alive(); // thrown away meanwhile
       }
       return h;
@@ -233,10 +315,10 @@
   const picture = () => TF.tidy(() => normalise(TF.browser.fromPixels(canvas)).expandDims(0));
 
   /** picture embedding -> [man, woman, nobody] */
-  const answer = (e) =>
+  const answer = (e, W = net.W) =>
     TF.tidy(() => {
-      if (net.W.head) return TF.softmax(TF.matMul(e, net.W.head, false, true).add(net.W.headBias).squeeze([0]));
-      const logits = TF.matMul(e, net.W.text, false, true).mul(net.spec.logitScale).squeeze([0]); // [prompts]
+      if (W.head) return TF.softmax(TF.matMul(e, W.head, false, true).add(W.headBias).squeeze([0]));
+      const logits = TF.matMul(e, W.text, false, true).mul(net.spec.logitScale).squeeze([0]); // [prompts]
       const g = TF.stack(net.groupIdx.map((idx) => TF.logSumExp(TF.gather(logits, idx)))); // [3]
       return TF.softmax(g);
     });
@@ -265,6 +347,7 @@
     probs.dispose();
     const out = { ms: Math.round(performance.now() - t0) };
     net.spec.groups.forEach((g, i) => (out[g === 'male' ? 'man' : g === 'female' ? 'woman' : 'none'] = p[i]));
+    out.lean = { man: out.man, woman: out.woman }; // (as likely as the model thinks; the limits below are stricter)
     if (net.W && net.W.head) {
       // each answer is moved so that the skip rules' limits (man 80 %, woman 60 %) are the safe ones
       out.man = shifted(out.man, net.shift[0]);
