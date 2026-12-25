@@ -109,13 +109,15 @@
   // On the real site a woman, already confirmed, was skipped as "3 people": her other "faces" scored 0.51-0.59. Photos
   // of 2500 women (node test/e2e/eval-faces.mjs alone): the hands, microphones and patterns taken for a face are down there;
   // whole faces reach 0.69 in 99 of 100 pictures, a friend whose head is cut off 0.60-0.68.
-  const ALONE = { minRatio: 0.5, minScore: 0.6, still: 0.2, window: 5, needed: 4, lockedWindow: 7, lockedNeeded: 6, doubtMs: 3000, posterMs: 1200 };
+  const ALONE = { minRatio: 0.5, minScore: 0.6, still: 0.2, window: 5, needed: 4, lockedWindow: 7, lockedNeeded: 6, lockedScore: 0.7, doubtMs: 3000, posterMs: 1200 };
+  // `lockedScore`: once she is protected, a second face must be clearer than that. On the real site something in a woman's background
+  // scored 0.57-0.68 and moved, in 5 of 7 looks: one more, and she would have been skipped in the middle of the conversation.
   /**
    * Which of these faces (from ONE video) are people for sure? moved: how far, in px of the 640 px picture, within up to a second
    * (face-analyzer.js; missing: the first picture, or nobody at all has moved for a while). In the test videos (alone-test.mjs) a
    * poster has 0.01-0.14, a woman who holds very still 0.3-1.7 (once 0.1).
    */
-  const clearFaces = (faces) => faces.filter((f) => (f.score ?? 1) >= ALONE.minScore && !(f.moved < ALONE.still));
+  const clearFaces = (faces, minScore = ALONE.minScore) => faces.filter((f) => (f.score ?? 1) >= minScore && !(f.moved < ALONE.still));
   /** Two videos in one, with a straight line between them (main.js, twoInOne): that says a lot by itself, a faint face will do. */
   const movingFaces = (faces) => faces.filter((f) => !(f.moved < ALONE.still));
   /** ... and which may be? All but a poster: it stands still while somebody else moves, for longer than people do (watched: ms). */
@@ -126,10 +128,11 @@
    * wall or someone far behind is usually much smaller.
    * @param maybe count the faint ones as well: how many people there may be. Friends who look down or are half out of the
    *   picture: that is not enough to skip anybody, but nobody is protected as "a woman on her own" either, for a while (doubtMs)
+   * @param locked she is protected already: only faces that leave no doubt
    */
-  function peopleIn(faces, maybe = false) {
+  function peopleIn(faces, maybe = false, locked = false) {
     if (!faces || faces.length < 2) return faces ? faces.length : 0;
-    const clear = [...(maybe ? maybeFaces : clearFaces)(faces)];
+    const clear = [...(maybe ? maybeFaces(faces) : clearFaces(faces, locked ? ALONE.lockedScore : ALONE.minScore))];
     if (clear.length < 2) return 1;
     const size = (f) => Math.min(f.width, f.height ?? f.width);
     const big = Math.max(...clear.map(size));
@@ -153,17 +156,15 @@
   // meanwhile is kept, and counts as soon as no face is visible. (Before, every glimpse of a face threw away the voice heard so far.)
   const KEEP_VOICE_FRAMES = 6;
   // Looks under age? The second model's odds (> 0: more likely under 20 than not; training/child_head.py),
-  // averaged over the last `window` looks. From `skip` on, after `looks` of them: skipped, also when they
-  // were protected by their voice. A woman is only protected after `confirm` looks below `hold`; in between
-  // the user is called over to check. Photos of 1956 people that weren't used for fitting (node
-  // test/sim/young.mjs has the results): `skip` 97 % of the boys and 91 % of the girls aged 3-9, a third of the
-  // 10- to 19-year-olds (the photos' age groups are no finer: 18 and 19 are among them), 1 % of the women
-  // aged 20-29; `hold` another 22 % of the girls 10-19 and 9 % of the women 20-29.
-  // Until 26 Dec `skip` was 0.5. On the real site three women of normal age went within a day, two of them with 0.61 and 0.97: the
-  // user decides about those now. Nobody more is protected for it (`hold` is as it was).
-  // Between `skip` and `sure` it is a close call: then only after `window` looks (~1.5 s more), at the same limit.
-  // `doubt`: once they looked that young, nothing protects them any more, whatever the next looks or the voice say: only you can (Keep).
-  const YOUNG = { looks: 4, confirm: 3, window: 8, skip: 1.5, sure: 2, doubt: 0.5, hold: -0.75 };
+  // averaged over the last `window` looks. Who looks like a small child is skipped (`skip`; `sure` before all of the first looks are
+  // done), but ONLY in the first `window` looks (~3 s), and never once you are with them (withYou): on the real site a woman of normal
+  // age (1.56, limit then 1.5) was skipped after 27 s, in the middle of a conversation, although the user had been asked about
+  // her age and gone on talking. Three others went before with 0.61, 0.97 and unknown (limit 0.5).
+  // A woman is only protected after `confirm` looks below `hold`; in between the user is called over to check, and decides. Photos of
+  // 1956 people that weren't used for fitting (node test/sim/young.mjs has the results): the average of 8 looks is above `skip` for
+  // none of 659 women aged 20-29 (highest: 2.0), 81 % of the boys and 76 % of the girls aged 3-9, 16 % of the girls 10-19.
+  // `doubt`: once they looked that young, neither the next looks nor the voice protect them: only you can (Keep, or talking to them).
+  const YOUNG = { looks: 4, confirm: 3, window: 8, skip: 2.5, sure: 3, doubt: 0.5, hold: -0.75 };
   /** How male the faces in these frames look on average (0-1; averaged as odds). */
   const averageMale = (frames) => {
     const p = (x) => Math.min(0.999, Math.max(0.001, x));
@@ -228,6 +229,8 @@
       this.lastBody = null;
       this.youngLooks = []; // how young they look, per frame the second model has looked at
       this.mayBeChild = false; // looked quite young once (YOUNG.doubt)
+      this.ageLooks = 0; // how many looks at their age there were
+      this.withYou = false; // you are talking to them, or have looked after a call (set by main.js): meet()
       this.decided = null; // the skip decision, once made
     }
 
@@ -238,7 +241,7 @@
     }
     /** Still to be found out whether they look under age? (`ageCheck`: the second model is there or on its way, set by main.js) */
     get ageOpen() {
-      if (!this.ageCheck || this.keptByUser) return false;
+      if (!this.ageCheck || this.keptByUser || this.withYou) return false;
       const n = this.youngLooks.length;
       return n < YOUNG.confirm || (n < YOUNG.window && this.youngScore >= YOUNG.hold);
     }
@@ -281,11 +284,24 @@
       return { action: 'keep', reason: 'user', first };
     }
 
+    /**
+     * You are with them: from now on their age can't get them skipped, that is your decision (you see them, and were told).
+     * @param talking you talk to them: somebody who looks like a woman, only maybe a young one, is protected then as well
+     */
+    meet(talking) {
+      if (this.decided) return;
+      this.withYou = true;
+      if (!talking || this.femaleConfirmed || !this.looksYoung || !this.history.length || averageMale(this.history) >= MAYBE.male) return;
+      this.femaleConfirmed = true;
+      this.femaleBy = 'talk';
+    }
+
     /** This stranger was already protected before the extension updated itself in the open page. */
     restoreLock({ by, kept }) {
       this.femaleConfirmed = true;
       this.femaleBy = by;
       this.keptByUser = !!kept;
+      if (by !== 'voice') this.withYou = true; // (their age has been looked at)
     }
 
     /**
@@ -327,12 +343,15 @@
       const young = (clear.length ? clear : usable).map((f) => f.young).filter((y) => y != null);
       if (young.length && !this.keptByUser) {
         this.youngLooks = [...this.youngLooks, Math.max(...young)].slice(-YOUNG.window);
-        const n = this.youngLooks.length;
-        if (n >= YOUNG.looks && this.youngScore >= (n < YOUNG.window ? YOUNG.sure : YOUNG.skip)) {
+        const n = ++this.ageLooks;
+        if (n >= YOUNG.looks && n <= YOUNG.window && !this.withYou && this.youngScore >= (n < YOUNG.window ? YOUNG.sure : YOUNG.skip)) {
           this.decided = { action: 'skip', reason: 'young' };
           return this.decided;
         }
-        if (n >= YOUNG.looks && this.youngScore >= YOUNG.doubt) Object.assign(this, { mayBeChild: true, femaleConfirmed: false, femaleBy: null });
+        if (n >= YOUNG.looks && this.youngScore >= YOUNG.doubt) {
+          this.mayBeChild = true;
+          if (!this.withYou) Object.assign(this, { femaleConfirmed: false, femaleBy: null });
+        }
       }
       const scores = usable.map(maleScore);
       const faint = usable.every((f) => f.score < GHOST.maxScore) && scores.every((sc) => sc >= GHOST.minMale);
@@ -594,6 +613,7 @@
     summary(now) {
       if (this.decided) return 'skip';
       if (this.keptByUser) return 'kept-by-user';
+      if (this.femaleConfirmed && this.looksYoung) return 'looks-young';
       if (this.femaleConfirmed) return this.femaleBy === 'voice' ? 'female-voice' : 'female-face';
       if (this.faceDecides(now)) return 'checking-face';
       return 'no-face';

@@ -377,9 +377,13 @@
           tips.status = locked ? 'Female voice: never skipped automatically' : 'Female voice: staying, and watching for faces';
           statusKind = 'keep';
           break;
+        case 'looks-young':
+          status = 'Looks young: check age';
+          tips.status = 'Looks young: check their age yourself. You are with them, so they are not skipped automatically';
+          break;
         case 'checking-face':
           status = judge.looksYoung ? 'Looks young: check age' : judge.leansFemale ? 'Looks female, making sure…' : 'Checking face…';
-          if (judge.looksYoung) tips.status = 'Looks young, but not clearly under age: not protected, not skipped. Check their age yourself';
+          if (judge.looksYoung) tips.status = 'Looks young, but not clearly under age: not skipped for it. Check their age yourself: skip, or go on talking';
           break;
         case 'skip':
           status = judge.decided.reason === 'young' ? 'Looks under age: skipping…' : 'Male: skipping…';
@@ -548,7 +552,8 @@
   const TOGETHER_INTERVAL_MS = 100;
   const framesOf = (v) => (v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality().totalVideoFrames : 0);
   /** The most people in any one of these stranger videos. */
-  const peopleIn = (analysed, maybe) => Math.max(0, ...analysed.map((a) => CRGA.peopleIn(judge.usableFaces(a.res.faces), maybe)));
+  const peopleIn = (analysed, maybe) => Math.max(0, ...analysed.map((a) => CRGA.peopleIn(judge.usableFaces(a.res.faces), maybe, judge.locked)));
+  const WITH_THEM_MS = 4000; // so long after they came, your talking is for them
   function skipGroup(people) {
     encounters.markSeen();
     judge.decided = { action: 'skip', reason: 'group', people };
@@ -1027,6 +1032,9 @@
       }
       state.phase = 'active';
       judge.ageCheck = canTellAge();
+      // (not in the first seconds: what you say then is hardly for them, and a child must not stay because you are on the phone)
+      const talking = performance.now() - state.partnerSince > WITH_THEM_MS && CRGA.word.inChat(spotter.youTalkedMs - state.talkedBefore);
+      if (state.met || talking) judge.meet(talking);
       checkUndecided();
       const early = performance.now() - state.lookFrom;
       if (!judge.locked && (early < 0 || (early < FIRST_LOOK_LATEST_MS && framesOf(remotes[0].video) < FIRST_LOOK_PICTURES))) {
@@ -1057,7 +1065,7 @@
           if (judge.decided) return;
         } else state.splitSeen = 0;
         // (called over a little later: while a second person was on screen it looked like a group)
-        if (state.alerted !== true && !judge.keptByUser && !judge.decided) callYou(judge.femaleBy === 'voice' ? 'female-voice' : 'female-face');
+        if (state.alerted !== true && !judge.keptByUser && judge.femaleBy !== 'talk' && !judge.decided) callYou(judge.femaleBy === 'voice' ? 'female-voice' : 'female-face');
         return;
       }
 
