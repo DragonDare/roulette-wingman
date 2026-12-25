@@ -36,11 +36,12 @@
   const isOurs = (el) => !!el.closest('[data-crga-ui]');
   const clickableAncestor = (el) => el.closest(CLICKABLE) || el;
 
-  /** It's in the page, but can't be pressed right now: switched off, or made invisible (while the site is still connecting). */
+  /** It's in the page, but can't be pressed right now: switched off, made invisible, or tiny (while the site is still connecting). */
   const isOff = (el) => el.disabled || attr(el, 'aria-disabled') === 'true' || !isVisible(el);
+  // (also when it is tiny: the site lets it grow from nothing. On the real site that made "no Next button found")
   const hasPlace = (el) => {
     const r = el.getBoundingClientRect();
-    return r.width >= 4 && r.height >= 4;
+    return r.width > 0 || r.height > 0;
   };
   /** @param off also count a button that can't be pressed right now */
   function score(el, off) {

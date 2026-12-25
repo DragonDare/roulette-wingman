@@ -151,7 +151,8 @@
   // The last chats, for "Copy diagnostics": who ended each one, why, and what the models said about the
   // face in its last frames. Numbers only, no pictures. Kept in this browser (also after the page
   // is reloaded), so that a wrong skip can still be explained later.
-  const CHATS_KEPT = 60;
+  const CHATS_KEPT = 200;
+  const CHATS_SHOWN = 60;
   let recentChats = [];
   let chatsTimer = null;
   const recentLoaded = chrome.storage.local.get('recentChats').then(
@@ -168,6 +169,7 @@
     // per frame, per face: male % shown (face model / second model), size, how sure it is a face
     if (judge.history.length) c.faces = judge.history.slice(-6).map((h) => h.faces.map((f) => `${n(f.male)} (${n(f.net)}/${n(f.clip)}) ${f.px}px s${n(f.score)}${f.dim ? ' dim' : ''}`).join(' + '));
     if (judge.youngLooks.length) c.young = Math.round(judge.youngScore * 100) / 100; // (from 0.5 on: skipped)
+    if (judge.youngScore > -0.75) c.youngLooks = judge.youngLooks.map((y) => Math.round(y * 10) / 10); // (look by look)
     if (judge.someone.length) c.body = judge.someone.map((p) => `${n(p.man)}/${n(p.woman)}/${n(p.none)}`); // (man / woman / nobody, %)
     if (judge.crowd.length) c.crowd = judge.crowd; // (frames with two or more faces: how many people that made, and why)
     if (state.lastVoiceAt > -Infinity) c.talked = `${Math.round((performance.now() - state.lastVoiceAt) / 1000)} s before the end${ear.heardAt > state.partnerSince ? '' : ' (pitch only)'}`;
@@ -183,6 +185,8 @@
     clearTimeout(chatsTimer);
     chatsTimer = setTimeout(saveChats, 2000);
   }
+  /** Of the chats before the last ones only those worth a look: you ended it, a voice was heard, looked under age, or long. */
+  const worthALook = (c) => c.who === 'you' || c.voice || c.voiceHeld || c.needsYou || /under age/.test(c.why || '') || c.s >= 15;
   const saveChats = () => recentLoaded.then(() => chatsTimer && chrome.storage.local.set({ recentChats })).then(() => (chatsTimer = null)).catch(() => {});
   /** Your own clicks and keys on the site (ours are not "trusted" events, so they don't count). */
   function onYourInput(e) {
@@ -680,6 +684,7 @@
     state.unwatched = false;
     state.splitSeen = 0;
     state.noPicture = false;
+    state.noNextSince = null;
     state.again = false;
     state.partnerKey = key;
     state.partnerSince = performance.now();
@@ -747,15 +752,17 @@
       return;
     }
     const r = skipper.skip(settings);
-    if (r.busy && d.reason === 'idle') {
+    if (!r.ok) state.nextOff = { at: Date.now(), why: r.how, ...skipper.describe() }; // (diagnostics)
+    if (r.ok) state.noNextSince = null;
+    if (!r.ok && d.reason === 'idle' && (r.busy || now - (state.noNextSince ??= now) < BUSY_MS)) {
       // Still connecting: nobody can have been silent yet. (And pressing as soon as it's possible would skip them unseen, in
       // the very moment in which they appear)
       judge.decided = null;
-      state.connectingAt = now;
+      if (r.busy) state.connectingAt = now;
       return;
     }
-    if (r.busy && now - (d.at ??= now) < BUSY_MS) {
-      // (called "Skip: Connecting" on the real site: a moment later it can be pressed)
+    if (!r.ok && now - (d.at ??= now) < BUSY_MS) {
+      // (called "Skip: Connecting" on the real site, or not to be found while it moves: a moment later it can be pressed)
       setTimeout(() => alive() && state.partnerKey === key && judge.decided === d && filterOn() && doSkip(d, key), 150);
       return;
     }
@@ -1270,10 +1277,11 @@
     }
     if (!filterOn() || !settings.voiceEnabled || !state.partnerKey || state.phase !== 'active') return ear.want(null);
     const listen = judge.shouldListenToVoice(now);
-    ear.want(listen ? voice.track : null);
+    const keep = !listen && judge.keepVoice(now); // a face is there, but it doesn't decide anything
+    ear.want(listen || keep ? voice.track : null);
     // before the first looks at them: collect what they say already (it only counts if there is no face)
     const soon = judge.framesAnalyzed < 2 && !judge.faceVisible(now) && !judge.locked && !judge.decided;
-    if (!listen && !soon) {
+    if (!listen && !soon && !keep) {
       if (estimator.heardSome) estimator.resetUtterance(); // only voice heard while no face counts
       ear.forget();
       return;
@@ -1290,7 +1298,7 @@
       const lean = (settings.voiceThresholdHz - CRGA.DEFAULT_SETTINGS.voiceThresholdHz) / 10;
       verdict = CRGA.voiceSays(ear.voice, { f0: estimator.medianF0(), lean });
       judge.maybeFemaleVoice = CRGA.maybeWoman(ear.voice, lean);
-      if (!verdict && !yourTurn) handleDecision(judge.addVoiceLean({ z: ear.voice.z + lean, seconds: ear.voice.heard / 25, f0: estimator.medianF0() }, now));
+      if (!verdict && !yourTurn && !keep) handleDecision(judge.addVoiceLean({ z: ear.voice.z + lean, seconds: ear.voice.heard / 25, f0: estimator.medianF0() }, now));
     } else if (ear.coming()) verdict = null; // (in a moment)
     else if (estimator.maybeFemale) judge.maybeFemaleVoice = true;
     // they are talking: not idle
@@ -1304,6 +1312,7 @@
       forgetVoice();
       verdict = null;
     }
+    if (keep) verdict = null; // (only once the face is gone)
     if (verdict) {
       const again = !!judge.voiceHeld;
       const d = judge.addVoiceVerdict(verdict, now);
@@ -1518,7 +1527,8 @@
       hidden: document.hidden, // (the tab, or its window is covered)
       clock: CRGA.clock ? CRGA.clock.helper : null, // who keeps time then (null: it was never hidden)
       pressLog: pressLog.slice(-10),
-      recentChats: recentChats.slice(-40).map(({ at, ...c }) => ({ ago: ago(at), ...c })),
+      recentChats: recentChats.slice(-CHATS_SHOWN).map(({ at, ...c }) => ({ ago: ago(at), ...c })),
+      olderChats: recentChats.slice(0, -CHATS_SHOWN).filter(worthALook).slice(-40).map(({ at, ...c }) => ({ ago: ago(at), ...c })),
       layouts: [...layouts.entries()].map(([page, l]) => ({ page, times: l.times, seconds: Math.round(l.seconds), strangersFound: l.strangers, mostFaces: l.faces })),
       webrtcTracksSeen: media.state.remoteIds.size,
       cameraTracksSeen: media.state.localIds.size,
@@ -1527,6 +1537,7 @@
       lastBrightness: state.lastResult ? state.lastResult.brightness : null,
       nextButton: btn ? { text: (btn.innerText || '').trim().slice(0, 30), tag: btn.tagName.toLowerCase() } : null,
       nextButtonState: skipper.describe(),
+      nextButtonOff: state.nextOff ? { ...state.nextOff, at: undefined, ago: ago(state.nextOff.at) } : null, // the last time it couldn't be pressed
       taughtNextButton: skipper.taught,
       visibleButtons: buttons,
       settings,

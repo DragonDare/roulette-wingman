@@ -51,6 +51,11 @@
   // Pretend videos of 558 women (test/sim/female_lock.mjs), wrongly skipped: 11 -> 5, without the second
   // model 25 -> 4. Of 505 men 13 fewer are skipped (31 while the second model is missing), none slower.
   const MALE_SURE = { net: 0.6, netAlone: 0.85 };
+  // The face model can't tell, or is fooled, and the second one says man look after look: then it decides after all, but only if it
+  // is this sure on average over `looks` looks, and the face model doesn't say woman (`net`). On the real site such men stayed
+  // (face model 20-42 %, second model 93-99 %). Pretend videos of people who weren't used for fitting: of the 93 men (of 1531) who
+  // stayed, 30 go now, and no woman (of 1338, 204 with short hair) who didn't go before. With 90 % it would be 3-4 women.
+  const SECOND_SURE = { looks: 6, clip: 0.95, net: 0.2 };
   // Still undecided after this many frames (~4 s), but on average they look female: worth calling the user
   // over, who decides. Nobody is protected or skipped for it. Pretend videos (test/sim/female_lock.mjs):
   // 9.5 % of the women are undecided for that long, half of them for good; this calls for 8 of those
@@ -89,6 +94,10 @@
   // together they are. On the real site a man talked for 12 s with 53-89 % man and no answer from the voice model. Single looks at
   // people who weren't used for fitting: 70 % man for 2.3 % of the women and 52 % of the men; and both models give odds, which add up.
   const TOGETHER = { z: 1, seconds: 1, hz: 180, man: 0.7 };
+  // The voice model can't tell, however long they talk, but leans to a man, and the voice stays this deep: a man. A median pitch of up
+  // to 140 Hz over 1.5 s was true for 0.6 % of 800 women (test/sim/voice.mjs); this asks for a deeper voice, twice as long, and for the
+  // model not to say woman (which also leaves out pitches heard an octave too low).
+  const DEEP = { z: 0, seconds: 3, hz: 130 };
   const maleAgainstLooks = (v) => {
     const { hz, seconds, model } = VOICE_AGAINST_LOOKS;
     return v.voicedSeconds >= seconds && v.f0 > 0 && (v.z == null ? v.f0 <= hz : v.z >= model.z && v.f0 <= model.hz);
@@ -140,14 +149,21 @@
   // decide as well, but only a man's that leaves no doubt (VOICE_AGAINST_LOOKS: none of 800 women). On the real site a man who could
   // hardly be made out, with a clear male voice, stayed. In the pretend videos 1.5 % of the women get this far.
   const UNCLEAR_FACE = { frames: 6, male: 0.4 };
+  // A face is there, but after so many looks it still hasn't decided anything (seen now and then, half in the dark): what they say
+  // meanwhile is kept, and counts as soon as no face is visible. (Before, every glimpse of a face threw away the voice heard so far.)
+  const KEEP_VOICE_FRAMES = 6;
   // Looks under age? The second model's odds (> 0: more likely under 20 than not; training/child_head.py),
   // averaged over the last `window` looks. From `skip` on, after `looks` of them: skipped, also when they
   // were protected by their voice. A woman is only protected after `confirm` looks below `hold`; in between
   // the user is called over to check. Photos of 1956 people that weren't used for fitting (node
-  // test/sim/young.mjs has the results): `skip` 97 % of the boys and 93 % of the girls aged 3-9, half of the
-  // 10- to 19-year-olds (the photos' age groups are no finer: 18 and 19 are among them), 2 % of the women
-  // aged 20-29 and none of the older ones; `hold` another 20 % of the 10-19 and 8 % of the 20-29.
-  const YOUNG = { looks: 4, confirm: 3, window: 8, skip: 0.5, hold: -0.75 };
+  // test/sim/young.mjs has the results): `skip` 97 % of the boys and 91 % of the girls aged 3-9, a third of the
+  // 10- to 19-year-olds (the photos' age groups are no finer: 18 and 19 are among them), 1 % of the women
+  // aged 20-29; `hold` another 22 % of the girls 10-19 and 9 % of the women 20-29.
+  // Until 26 Dec `skip` was 0.5. On the real site three women of normal age went within a day, two of them with 0.61 and 0.97: the
+  // user decides about those now. Nobody more is protected for it (`hold` is as it was).
+  // Between `skip` and `sure` it is a close call: then only after `window` looks (~1.5 s more), at the same limit.
+  // `doubt`: once they looked that young, nothing protects them any more, whatever the next looks or the voice say: only you can (Keep).
+  const YOUNG = { looks: 4, confirm: 3, window: 8, skip: 1.5, sure: 2, doubt: 0.5, hold: -0.75 };
   /** How male the faces in these frames look on average (0-1; averaged as odds). */
   const averageMale = (frames) => {
     const p = (x) => Math.min(0.999, Math.max(0.001, x));
@@ -211,6 +227,7 @@
       this.voiceHeld = null; // a male voice that didn't count, because they look like a woman
       this.lastBody = null;
       this.youngLooks = []; // how young they look, per frame the second model has looked at
+      this.mayBeChild = false; // looked quite young once (YOUNG.doubt)
       this.decided = null; // the skip decision, once made
     }
 
@@ -227,7 +244,7 @@
     }
     /** They look young, but not clearly under age: their age is for you to check. */
     get looksYoung() {
-      return this.youngLooks.length >= YOUNG.looks && this.youngScore >= YOUNG.hold;
+      return this.mayBeChild || (this.youngLooks.length >= YOUNG.looks && this.youngScore >= YOUNG.hold);
     }
 
     /** Detection score a face needs (lower in dim pictures, where real faces score lower). */
@@ -310,10 +327,12 @@
       const young = (clear.length ? clear : usable).map((f) => f.young).filter((y) => y != null);
       if (young.length && !this.keptByUser) {
         this.youngLooks = [...this.youngLooks, Math.max(...young)].slice(-YOUNG.window);
-        if (this.youngLooks.length >= YOUNG.looks && this.youngScore >= YOUNG.skip) {
+        const n = this.youngLooks.length;
+        if (n >= YOUNG.looks && this.youngScore >= (n < YOUNG.window ? YOUNG.sure : YOUNG.skip)) {
           this.decided = { action: 'skip', reason: 'young' };
           return this.decided;
         }
+        if (n >= YOUNG.looks && this.youngScore >= YOUNG.doubt) Object.assign(this, { mayBeChild: true, femaleConfirmed: false, femaleBy: null });
       }
       const scores = usable.map(maleScore);
       const faint = usable.every((f) => f.score < GHOST.maxScore) && scores.every((sc) => sc >= GHOST.minMale);
@@ -362,6 +381,16 @@
         }
       }
 
+      // Rule 3: the second model alone, see SECOND_SURE.
+      const long = this.history.slice(-SECOND_SURE.looks);
+      if (long.length >= SECOND_SURE.looks && long.every((f) => f.clear && f.faces.length === 1 && f.faces[0].net != null)) {
+        const mean = (k) => averageMale(long.map(({ faces: [f] }) => ({ maleScore: f[k] ?? f.net }))); // (not asked: the face model was sure)
+        if (mean('clip') >= SECOND_SURE.clip && mean('net') >= SECOND_SURE.net) {
+          this.decided = { action: 'skip', reason: 'male-face', confidence: averageMale(long) };
+          return this.decided;
+        }
+      }
+
       // Confirmed female (=> never auto-skipped, the lock is permanent): several frames in a row
       // that leave no doubt (or many that merely say female) AND no clearly male frame recently.
       // A man the model flickers on (male, female, male...) is not locked in; he stays watched and
@@ -370,7 +399,7 @@
         const run = (n, ok) => this.history.length >= n && this.history.slice(-n).every(ok);
         const mixed = this.history.slice(-FEMALE_CONFIRM.noMaleWithin).some((f) => f.maleScore >= this.s.maleThreshold);
         const n = Math.max(this.rule.needed, FEMALE_CONFIRM.frames);
-        const adult = !this.ageCheck || (this.youngLooks.length >= YOUNG.confirm && this.youngScore < YOUNG.hold);
+        const adult = !this.ageCheck || (!this.mayBeChild && this.youngLooks.length >= YOUNG.confirm && this.youngScore < YOUNG.hold);
         if (!mixed && adult && this.alone() && (run(n, (f) => f.female && f.sure) || run(FEMALE_CONFIRM.slowFrames, (f) => f.female))) {
           this.femaleConfirmed = true;
           this.femaleBy = 'face';
@@ -409,6 +438,11 @@
       );
     }
 
+    /** The face decides right now, but it hasn't for a while: listen all the same, for when it is gone again (see KEEP_VOICE_FRAMES). */
+    keepVoice(now) {
+      return !!this.s.voiceEnabled && !this.decided && !this.voiceVerdict && !this.locked && !this.femaleConfirmed && this.framesAnalyzed >= KEEP_VOICE_FRAMES && !this.shouldListenToVoice(now);
+    }
+
     /**
      * Feed a voice verdict: from the voice model (CRGA.voiceSays) or, without it, VoiceGenderEstimator.
      * @returns null | {action:'skip', reason:'male-voice'} | {action:'keep', reason:'female-voice'}
@@ -422,6 +456,7 @@
         return null;
       }
       this.voiceVerdict = verdict;
+      if (verdict.gender === 'female' && this.mayBeChild) return null; // (a child's voice sounds like a woman's)
       if (verdict.gender === 'male') {
         this.decided = { action: 'skip', reason: 'male-voice', confidence: verdict.confidence, f0: verdict.f0 };
         return this.decided;
@@ -435,15 +470,18 @@
     }
 
     /**
-     * The voice model hasn't decided (yet): does the voice, together with hair and clothes, make a man (see TOGETHER)?
+     * The voice model hasn't decided (yet): does the voice, together with hair and clothes, make a man (see TOGETHER)? Or is it a
+     * deep one for long enough (see DEEP)?
      * @param v { z, seconds: how much voice it has heard, f0 }
      */
     addVoiceLean(v, now) {
       if (!this.shouldListenToVoice(now) || this.faceVisible(now) || this.lookedFemale || this.bodyFemale || this.maybeWoman) return null;
       const l = this.bodyHistory;
       const man = l.reduce((a, p) => a + p, 0) / l.length;
-      if (l.length < BODY.window || !(man >= TOGETHER.man) || !(v.z >= TOGETHER.z) || v.seconds < TOGETHER.seconds || v.f0 > TOGETHER.hz) return null;
-      this.decided = { action: 'skip', reason: 'male-voice', looks: true, confidence: man, f0: v.f0 };
+      const looks = l.length >= BODY.window && man >= TOGETHER.man && v.z >= TOGETHER.z && v.seconds >= TOGETHER.seconds && !(v.f0 > TOGETHER.hz);
+      const deep = v.z >= DEEP.z && v.seconds >= DEEP.seconds && v.f0 > 0 && v.f0 <= DEEP.hz;
+      if (!looks && !deep) return null;
+      this.decided = { action: 'skip', reason: 'male-voice', looks, confidence: looks ? man : 1 / (1 + Math.exp(-v.z)), f0: v.f0 };
       return this.decided;
     }
 
