@@ -36,10 +36,15 @@
   const isOurs = (el) => !!el.closest('[data-crga-ui]');
   const clickableAncestor = (el) => el.closest(CLICKABLE) || el;
 
-  const isOff = (el) => el.disabled || attr(el, 'aria-disabled') === 'true';
+  /** It's in the page, but can't be pressed right now: switched off, or made invisible (while the site is still connecting). */
+  const isOff = (el) => el.disabled || attr(el, 'aria-disabled') === 'true' || !isVisible(el);
+  const hasPlace = (el) => {
+    const r = el.getBoundingClientRect();
+    return r.width >= 4 && r.height >= 4;
+  };
   /** @param off also count a button that can't be pressed right now */
   function score(el, off) {
-    if (isOurs(el) || !isVisible(el)) return -Infinity;
+    if (isOurs(el) || !(off ? hasPlace(el) : isVisible(el))) return -Infinity;
     const text = textOf(el);
     const label = `${attr(el, 'aria-label')} ${attr(el, 'title')} ${attr(el, 'data-testid')}`.trim();
     const idCls = `${el.id || ''} ${attr(el, 'class')}`;
@@ -93,6 +98,21 @@
 
   function find() {
     return findTaught() || findHeuristic();
+  }
+
+  /** The button is there, but the site has switched it off: it is still connecting. */
+  function off() {
+    const el = find();
+    return el ? isOff(el) : !!findHeuristic(true);
+  }
+
+  /** Diagnostics: the button, also when it can't be pressed, and why it can't. */
+  function describe() {
+    const el = find() || findHeuristic(true);
+    if (!el) return null;
+    const s = getComputedStyle(el);
+    const r = el.getBoundingClientRect();
+    return { says: (attr(el, 'aria-label') || textOf(el)).slice(0, 40), can: !isOff(el), disabled: !!el.disabled, ariaDisabled: attr(el, 'aria-disabled') || null, opacity: s.opacity, visibility: s.visibility, pointerEvents: s.pointerEvents, size: `${Math.round(r.width)}x${Math.round(r.height)}` };
   }
 
   /** A full, realistic click sequence (some sites react to pointerdown/mousedown, others to click). */
@@ -235,6 +255,8 @@
 
   CRGA.skipper = {
     find,
+    off,
+    describe,
     skip,
     teach,
     cancelTeach,

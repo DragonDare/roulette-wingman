@@ -74,6 +74,7 @@
     saidOnceAt: -Infinity, // your skip word was heard once in a conversation: waiting for the second time
     askedYou: false, // you were called over because the site needs you (once, until somebody new comes)
     noPicture: false, // connected, but their video hasn't delivered a picture yet
+    connectingAt: -Infinity, // when the site was last still connecting them (the Next button switched off, no picture)
     unwatched: false, // the filter was paused: who ended that chat is unknown
     met: false, // ... and you came: silence doesn't count against them any more
     alerted: false, // you were already called over for this stranger ('maybe': gently, not sure about her yet)
@@ -172,6 +173,7 @@
     if (state.lastVoiceAt > -Infinity) c.talked = `${Math.round((performance.now() - state.lastVoiceAt) / 1000)} s before the end${ear.heardAt > state.partnerSince ? '' : ' (pitch only)'}`;
     if (groups.since != null) c.groupAfterMs = Math.round(performance.now() - groups.since); // since their second video came
     if (judge.voiceVerdict) c.voice = `${judge.voiceVerdict.gender}${hz(judge.voiceVerdict)}${judge.voiceVerdict.z ? `, model ${judge.voiceVerdict.z.toFixed(1)}` : ' (pitch only)'}`;
+    else if (ear.voice && ear.voice.heard >= 1) c.voice = `undecided, model ${ear.voice.z.toFixed(1)}, heard ${(ear.voice.heard / 25).toFixed(1)} s${hz({ f0: estimator.medianF0() })}`;
     if (judge.voiceHeld) c.voiceHeld = `male${hz(judge.voiceHeld)}, but looked female (${judge.lookedFemale ? 'face' : 'hair/body'})`;
     remember(c);
   }
@@ -232,7 +234,7 @@
     if (state.askedYou) return;
     state.askedYou = true;
     log('needs you:', why);
-    remember({ at: Date.now(), needsYou: why, buttons: visibleButtons().slice(0, 15) });
+    remember({ at: Date.now(), needsYou: why, next: skipper.describe(), buttons: visibleButtons().slice(0, 15) });
     if (alarm.active || settings.alertSite === false || (!settings.alertSound && !settings.alertFlash)) return;
     hud.hideEnded();
     alarm.start({ text, sound: settings.alertSound, flash: settings.alertFlash, gentle: true, site: true });
@@ -385,7 +387,8 @@
             status = `Looks like a man (${bp.male}/${bp.needed})…`;
             tips.status = `No face, but hair, clothes or body look like a man's: ${bp.male} of ${bp.needed} looks`;
             statusKind = 'skip';
-          } else if (counting) {
+          } else if (performance.now() - state.connectingAt < 1000) status = 'Still connecting…';
+          else if (counting) {
             const s = Math.ceil(left / 1000);
             status = `No face, ${talked ? 'quiet' : 'silent'}: skip in ${s} s`;
             tips.status = talked ? `No face, quiet now. Skipping in ${s} s unless one of you talks` : `No face, silent. Skipping in ${s} s unless they talk`;
@@ -529,7 +532,7 @@
   const groupOnScreen = () => settings.skipGroups && (groups.since != null || state.splitSeen > 0);
   /** One video that is two people's videos put together, with a face in each half? */
   function twoInOne(video, res) {
-    const faces = CRGA.clearFaces(judge.usableFaces(res.faces));
+    const faces = CRGA.movingFaces(judge.usableFaces(res.faces));
     if (faces.length < 2 || !video.videoWidth) return false;
     const axis = media.splitScreen(video);
     if (!axis) return false;
@@ -641,7 +644,7 @@
   const LATE_MS = 1000;
   const LATEST_MS = 5000;
   function quietFrom() {
-    const from = state.partnerSince;
+    const from = Math.max(state.partnerSince, state.connectingAt);
     if (state.met) return performance.now(); // (you are with them)
     if (!settings.voiceEnabled || ear.error || voice.status() !== 'ok') return from;
     const late = (ear.starting() ? performance.now() : ear.since) - from;
@@ -744,6 +747,13 @@
       return;
     }
     const r = skipper.skip(settings);
+    if (r.busy && d.reason === 'idle') {
+      // Still connecting: nobody can have been silent yet. (And pressing as soon as it's possible would skip them unseen, in
+      // the very moment in which they appear)
+      judge.decided = null;
+      state.connectingAt = now;
+      return;
+    }
     if (r.busy && now - (d.at ??= now) < BUSY_MS) {
       // (called "Skip: Connecting" on the real site: a moment later it can be pressed)
       setTimeout(() => alive() && state.partnerKey === key && judge.decided === d && filterOn() && doSkip(d, key), 150);
@@ -760,7 +770,7 @@
         : d.reason === 'idle'
           ? `no face and silent for ${d.seconds} s`
           : d.reason === 'male-voice'
-            ? `male voice${hz(d)}`
+            ? `male voice${hz(d)}${d.looks ? ', looks like a man too' : ''}`
             : d.reason === 'male-body'
               ? `face hidden, hair/body looks male (${pct(d.confidence)})`
               : `male face (${pct(d.confidence)})`;
@@ -776,7 +786,8 @@
       state.skippedKey = state.partnerKey;
     } else {
       hud.flash(`Wanted to skip (${why}) but no Next button found. Open the extension popup → "Teach Next button".`, 'warn', 5000);
-      siteNeedsYou('no Next button', "Can't find the Next button: have a look");
+      if (r.busy) siteNeedsYou('Next switched off', "Next can't be pressed: have a look");
+      else siteNeedsYou('no Next button', "Can't find the Next button: have a look");
     }
     state.phase = 'cooldown';
     state.cooldownUntil = now + settings.postSkipCooldownMs;
@@ -818,7 +829,7 @@
       return { ok: true, how: 'waiting until the Next button can be pressed' };
     }
     if (r.ok && why) hud.markPress(r.el, r.rect, `Skipped: ${why}`);
-    if (!r.ok) hud.flash('No Next button found. Use "Teach Next button" in the popup.', 'warn');
+    if (!r.ok) hud.flash(r.busy ? "The site is still connecting: Next can't be pressed yet" : 'No Next button found. Use "Teach Next button" in the popup.', 'warn');
     if (r.ok) {
       state.pause = null; // it was for this person
       hud.hideNote();
@@ -1077,6 +1088,10 @@
         delay = 400;
         state.noPicture = true;
         state.lastResult = { dark: true, none: true, lowLight: false, brightness: null, faces: [], ms: 0 };
+        if (skipper.off()) {
+          state.connectingAt = t;
+          return;
+        }
         judge.addFaceFrame([], t, 0);
         handleDecision(judge.checkIdle(t, quietFrom(), state.lastVoiceAt, canHear()));
         return;
@@ -1102,7 +1117,8 @@
         log('frame', merged.dark ? 'dark' : f.join(' | ') || 'no face', `${Math.round(merged.ms)}ms`, `${analysed.length} video(s)`, `light ${merged.brightness}${merged.lowLight ? ' (boosted)' : ''}`);
       }
       // two strangers in one video (side by side, or one above the other)
-      state.splitSeen = settings.skipGroups && remotes.length === 1 && analysed.length === 1 && twoInOne(analysed[0].video, analysed[0].res) ? state.splitSeen + 1 : 0;
+      // (one of them holds still for a moment: a step back, not from the start again. A poster never gets anywhere)
+      state.splitSeen = settings.skipGroups && remotes.length === 1 && analysed.length === 1 ? (twoInOne(analysed[0].video, analysed[0].res) ? state.splitSeen + 1 : Math.max(0, state.splitSeen - 1)) : 0;
       if (state.splitSeen >= SPLIT_FRAMES && !judge.decided) {
         skipGroup(3);
         return;
@@ -1274,6 +1290,7 @@
       const lean = (settings.voiceThresholdHz - CRGA.DEFAULT_SETTINGS.voiceThresholdHz) / 10;
       verdict = CRGA.voiceSays(ear.voice, { f0: estimator.medianF0(), lean });
       judge.maybeFemaleVoice = CRGA.maybeWoman(ear.voice, lean);
+      if (!verdict && !yourTurn) handleDecision(judge.addVoiceLean({ z: ear.voice.z + lean, seconds: ear.voice.heard / 25, f0: estimator.medianF0() }, now));
     } else if (ear.coming()) verdict = null; // (in a moment)
     else if (estimator.maybeFemale) judge.maybeFemaleVoice = true;
     // they are talking: not idle
@@ -1509,6 +1526,7 @@
       lastFaces: state.lastResult ? state.lastResult.faces.map((f) => `${f.gender} ${Math.round(f.prob * 100)}% det${Math.round(f.score * 100)} ${Math.round(f.width)}px${f.lowLight ? ' lowlight' : ''}${f.pClip != null ? ` (face model ${Math.round(f.pNet * 100)}% male, CLIP ${Math.round(f.pClip * 100)}% male)` : ''}`) : [],
       lastBrightness: state.lastResult ? state.lastResult.brightness : null,
       nextButton: btn ? { text: (btn.innerText || '').trim().slice(0, 30), tag: btn.tagName.toLowerCase() } : null,
+      nextButtonState: skipper.describe(),
       taughtNextButton: skipper.taught,
       visibleButtons: buttons,
       settings,

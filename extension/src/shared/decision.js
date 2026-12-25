@@ -85,6 +85,10 @@
   // When the voice model decides (voice-net.js), it must be surer than usual (`z`), and the pitch must not be
   // high: true for none of 800 women and 46 % of the men (the pitch alone: 0.6 and 38 %; test/sim/voice.mjs).
   const VOICE_AGAINST_LOOKS = { hz: 140, seconds: 1.5, model: { z: 4, hz: 165 } };
+  // No face, the voice leans to a man's, and so do hair and clothes, but neither is sure enough alone (z 2.5; 3 of 4 checks >= 80 %):
+  // together they are. On the real site a man talked for 12 s with 53-89 % man and no answer from the voice model. Single looks at
+  // people who weren't used for fitting: 70 % man for 2.3 % of the women and 52 % of the men; and both models give odds, which add up.
+  const TOGETHER = { z: 1, seconds: 1, hz: 180, man: 0.7 };
   const maleAgainstLooks = (v) => {
     const { hz, seconds, model } = VOICE_AGAINST_LOOKS;
     return v.voicedSeconds >= seconds && v.f0 > 0 && (v.z == null ? v.f0 <= hz : v.z >= model.z && v.f0 <= model.hz);
@@ -93,18 +97,20 @@
   // as there are `needed` such frames: no waiting for the rest of the window). Once she is confirmed
   // and you are talking, a friend joining must stay longer (lockedWindow, frames every ~0.5 s then: ~3 s).
   // Every one of them must be a clear face (minScore) and move (a poster or a photo doesn't).
-  // On the real site a woman, already confirmed, was skipped as "3 people": her other "faces" scored 0.51-0.62. Photos
-  // of 2500 women (node test/e2e/eval-faces.mjs alone): below 0.65 a second face often is a hand, a microphone
-  // or a pattern, or somebody half out of the picture; whole faces reach 0.65 in 99 of 100 pictures.
-  const ALONE = { minRatio: 0.5, minScore: 0.65, still: 0.2, window: 5, needed: 4, lockedWindow: 7, lockedNeeded: 6, doubtMs: 3000 };
+  // On the real site a woman, already confirmed, was skipped as "3 people": her other "faces" scored 0.51-0.59. Photos
+  // of 2500 women (node test/e2e/eval-faces.mjs alone): the hands, microphones and patterns taken for a face are down there;
+  // whole faces reach 0.69 in 99 of 100 pictures, a friend whose head is cut off 0.60-0.68.
+  const ALONE = { minRatio: 0.5, minScore: 0.6, still: 0.2, window: 5, needed: 4, lockedWindow: 7, lockedNeeded: 6, doubtMs: 3000, posterMs: 1200 };
   /**
    * Which of these faces (from ONE video) are people for sure? moved: how far, in px of the 640 px picture, within up to a second
    * (face-analyzer.js; missing: the first picture, or nobody at all has moved for a while). In the test videos (alone-test.mjs) a
    * poster has 0.01-0.14, a woman who holds very still 0.3-1.7 (once 0.1).
    */
   const clearFaces = (faces) => faces.filter((f) => (f.score ?? 1) >= ALONE.minScore && !(f.moved < ALONE.still));
-  /** ... and which may be? All but a poster: it stands still while somebody else moves. */
-  const maybeFaces = (faces) => (faces.some((f) => f.moved >= ALONE.still) ? faces.filter((f) => !(f.moved < ALONE.still)) : faces);
+  /** Two videos in one, with a straight line between them (main.js, twoInOne): that says a lot by itself, a faint face will do. */
+  const movingFaces = (faces) => faces.filter((f) => !(f.moved < ALONE.still));
+  /** ... and which may be? All but a poster: it stands still while somebody else moves, for longer than people do (watched: ms). */
+  const maybeFaces = (faces) => (faces.some((f) => f.moved >= ALONE.still) ? faces.filter((f) => !(f.moved < ALONE.still && !(f.watched < ALONE.posterMs))) : faces);
   /**
    * How many people do these faces (from ONE video) show? A second face counts if it is clear (see ALONE), a face of
    * its own (not the same face found twice) and not much smaller than the biggest one: a photo on the
@@ -429,6 +435,19 @@
     }
 
     /**
+     * The voice model hasn't decided (yet): does the voice, together with hair and clothes, make a man (see TOGETHER)?
+     * @param v { z, seconds: how much voice it has heard, f0 }
+     */
+    addVoiceLean(v, now) {
+      if (!this.shouldListenToVoice(now) || this.faceVisible(now) || this.lookedFemale || this.bodyFemale || this.maybeWoman) return null;
+      const l = this.bodyHistory;
+      const man = l.reduce((a, p) => a + p, 0) / l.length;
+      if (l.length < BODY.window || !(man >= TOGETHER.man) || !(v.z >= TOGETHER.z) || v.seconds < TOGETHER.seconds || v.f0 > TOGETHER.hz) return null;
+      this.decided = { action: 'skip', reason: 'male-voice', looks: true, confidence: man, f0: v.f0 };
+      return this.decided;
+    }
+
+    /**
      * How long "nothing there" must last. Simulated talks with women whose face is hidden
      * (test/sim/talking.mjs, a third of them in very noisy rooms): with 5 s always, 46 % were skipped,
      * mostly in a pause; with 12 s once they have talked, 15 %, and 12 % when you talk too (what is
@@ -615,6 +634,7 @@
   CRGA.PartnerJudge = PartnerJudge;
   CRGA.peopleIn = peopleIn;
   CRGA.clearFaces = clearFaces;
+  CRGA.movingFaces = movingFaces;
   CRGA.FACE_STILL = ALONE.still;
   if (typeof module !== 'undefined' && module.exports) module.exports = CRGA;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

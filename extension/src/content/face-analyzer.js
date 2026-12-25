@@ -325,9 +325,18 @@
   let earlierOf = null; // { video, at, movedAt }
   const EARLIER_MS = 1000;
   const ALL_STILL_MS = 1500;
+  // Whoever has moved within this time is no poster, even if they hold still just now. (Asking for a movement in every single
+  // picture let 9 of 14 pairs in split-screen videos pass as one woman.) Not for longer: a hand or her hair passing in
+  // front of a poster looks like a movement, too
+  const MOVED_MS = 1500;
+  let crowdSince = null; // when a second face was first seen beside this person
+  let movers = []; // { x, y, size, at, moved }: where a face has moved lately
   const { FACE_STILL } = CRGA; // (decision.js)
   /** Somebody new is on screen. */
-  face.forget = () => (earlierOf = null);
+  face.forget = () => {
+    earlierOf = crowdSince = null;
+    movers = [];
+  };
   /**
    * How far (in px) has what is in this part of the picture moved between two pictures? (Lucas-Kanade: the shift that explains
    * the differences best.) Grain, more light, or a video that gets sharper change a poster as well, but don't move it.
@@ -354,10 +363,12 @@
     const d = xx * yy - xy * xy;
     return d > 1e-6 * xx * yy + 1 ? Math.hypot(yy * xt - xy * yt, xx * yt - xy * xt) / d : 0;
   }
-  /** Adds to each face how far it has moved: `moved`, in px. Missing: not known (yet). */
+  /** Adds to each face how far it has moved: `moved`, in px (missing: not known yet), and for how long there have been several: `watched`. */
   function noteMoves(video, faces, w, h) {
     if (faces.length < 2) return void (earlierOf = null);
     const now = performance.now();
+    crowdSince ??= now;
+    for (const f of faces) f.watched = now - crowdSince;
     const same = earlierOf && earlierOf.video === video && earlier.width === w && earlier.height === h;
     if (same) {
       for (const f of faces) {
@@ -365,6 +376,13 @@
         const [bw, bh] = [Math.min(w - x, Math.round(f.width)), Math.min(h - y, Math.round(f.height))];
         if (bw < 8 || bh < 8) continue;
         f.moved = shift(ectx.getImageData(x, y, bw, bh), ctx.getImageData(x, y, bw, bh));
+      }
+      movers = movers.filter((m) => now - m.at < MOVED_MS);
+      for (const f of faces) {
+        const [cx, cy, size] = [f.x + f.width / 2, f.y + f.height / 2, Math.min(f.width, f.height)];
+        const before = movers.filter((m) => Math.hypot(m.x - cx, m.y - cy) < 0.5 * Math.max(m.size, size));
+        if (f.moved >= FACE_STILL) movers.push({ x: cx, y: cy, size, at: now, moved: f.moved });
+        else if (f.moved != null && before.length) f.moved = Math.max(...before.map((m) => m.moved));
       }
       // (nobody moves at all: the video stands still, or it is a photo of several people. That says nothing about one of them)
       if (faces.some((f) => f.moved >= FACE_STILL)) earlierOf.movedAt = now;
