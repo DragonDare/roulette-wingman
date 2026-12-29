@@ -47,9 +47,18 @@
         <span>Never auto-skip a confirmed female</span>
         <label class="switch"><input type="checkbox" id="lockAfterFemale" /><span></span></label>
       </label>
-      <label class="row" title="Nothing on camera (no face) and no voice for 5 seconds: skip. Someone who has talked gets 12 seconds of silence, and your own talking counts too.">
-        <span>Skip if no face &amp; silent for 5 s</span>
-        <label class="switch"><input type="checkbox" id="skipIdle" /><span></span></label>
+      <label class="row" title="Nothing on camera (no face) and no voice for this long: skip. The shorter, the more often somebody goes who was only out of the picture, or about to say something. Someone who has talked always gets 12 seconds of silence, and your own talking counts too.">
+        <span>Skip if no face &amp; silent for</span>
+        <select id="skipIdle">
+          <option value="1000">1 second</option>
+          <option value="2000">2 seconds</option>
+          <option value="3000">3 seconds</option>
+          <option value="4000">4 seconds</option>
+          <option value="5000">5 seconds</option>
+          <option value="7000">7 seconds</option>
+          <option value="10000">10 seconds</option>
+          <option value="0">never skip</option>
+        </select>
       </label>
       <label class="row" title="No face visible, but what is visible (hair, body, clothing) clearly looks male for a couple of seconds: skip.">
         <span>Skip men hiding their face (hair, body, clothing)</span>
@@ -74,7 +83,7 @@
         <h2>Voice rule <span class="muted">(only when no face is visible)</span></h2>
         <label class="switch"><input type="checkbox" id="voiceEnabled" /><span></span></label>
       </div>
-      <p class="hint">First voice male → skip. Female → stay. No face and silent for 5 s (12 s once they have talked) → skip (if turned on above).</p>
+      <p class="hint">First voice male → skip. Female → stay. No face and silent → skip after the time chosen above (12 s once they have talked).</p>
       <label class="row" title="The voice model decides, by the sound of the voice and its pitch. Further right: it says “man” sooner. Further left: it says “woman” sooner.">
         <span>Male / female voice boundary</span>
         <output id="voiceThresholdOut"></output>

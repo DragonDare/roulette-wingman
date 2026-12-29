@@ -41,7 +41,7 @@
     bodyMaleThreshold: 0.8, // P(man) a body check needs to count as male
 
     // ---- Nothing there ----
-    skipIdleMs: 5000, // no face on camera and no voice heard for this long => skip (0 = never)
+    skipIdleMs: 5000, // no face on camera and no voice heard for this long => skip (0 = never). Chosen in the popup
     // ...but someone who has talked is there, and pauses or listens to you: then this long
     skipIdleTalkedMs: 12000,
 

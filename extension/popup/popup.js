@@ -32,7 +32,7 @@ function paint() {
   $('onlyAlone').checked = settings.onlyAlone !== false;
   $('bodyCheck').checked = settings.bodyCheck !== false;
   $('faceTiebreak').checked = settings.faceTiebreak !== false;
-  $('skipIdle').checked = settings.skipIdleMs > 0;
+  $('skipIdle').value = settings.skipIdleMs;
 }
 
 const WORDS = [
@@ -148,7 +148,7 @@ async function init() {
   $('onlyAlone').addEventListener('change', (e) => save({ onlyAlone: e.target.checked }));
   $('bodyCheck').addEventListener('change', (e) => save({ bodyCheck: e.target.checked }));
   $('faceTiebreak').addEventListener('change', (e) => save({ faceTiebreak: e.target.checked }));
-  $('skipIdle').addEventListener('change', (e) => save({ skipIdleMs: e.target.checked ? CRGA.DEFAULT_SETTINGS.skipIdleMs : 0 }));
+  $('skipIdle').addEventListener('change', (e) => save({ skipIdleMs: parseInt(e.target.value, 10) }));
   $('copyDiag').addEventListener('click', async () => {
     const d = await send('crga-diagnostics');
     const text = JSON.stringify(d || { error: 'no answer from the page: reload the Chatroulette tab' }, null, 1);

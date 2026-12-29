@@ -29,7 +29,7 @@ Keep the `GenderFilter` folder where it is, and leave *Developer mode* on: Chrom
 
 1. Allow the camera and microphone for the site and start chatting as usual. Click once anywhere on the page, or it can't hear the strangers.
 2. Click the extension's icon in Chrome's toolbar (behind the puzzle piece). Under **Next button** it should say *Auto-detected*. If not: **Teach Next button**, then click the site's Next button once.
-3. That's it. Men are skipped, and so are group chats, two or more people in one video, and anyone who shows no face and says nothing for 5 seconds. A woman on her own stays.
+3. That's it. Men are skipped, and so are group chats, two or more people in one video, and anyone who shows no face and says nothing for 5 seconds (you can choose 1 to 10 seconds in the popup). A woman on her own stays.
 
 ## Using it
 
