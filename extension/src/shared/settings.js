@@ -61,6 +61,8 @@
     alertSite: true,
     nobodyMs: 60000,
     undecidedMs: 60000, // the same for somebody the filter still can't decide about after so long
+    sayWhenLeft: false, // a woman has skipped you: the computer says "She wasn't worth it" (say.js)
+    sayVolume: 1,
 
     // ---- Skipping ----
     skipKey: '', // optional extra key to send on skip: '', 'Escape', 'ArrowRight', 'F9', ...

@@ -23,6 +23,7 @@ function paint() {
   $('alertSound').checked = settings.alertSound !== false;
   $('alertFlash').checked = settings.alertFlash !== false;
   $('alertSite').checked = settings.alertSite !== false;
+  $('sayWhenLeft').checked = settings.sayWhenLeft === true;
   $('showHud').checked = settings.showHud;
   $('showBoxes').checked = settings.showBoxes;
   $('detector').value = settings.detector;
@@ -130,6 +131,14 @@ async function init() {
   $('alertSound').addEventListener('change', (e) => save({ alertSound: e.target.checked }));
   $('alertFlash').addEventListener('change', (e) => save({ alertFlash: e.target.checked }));
   $('alertSite').addEventListener('change', (e) => save({ alertSite: e.target.checked }));
+  const line = CRGA.createLine();
+  $('sayWhenLeft').addEventListener('change', (e) => {
+    save({ sayWhenLeft: e.target.checked });
+    line.stop();
+    if (!e.target.checked || line.say({ volume: settings.sayVolume })) return;
+    $('alertStatus').hidden = false;
+    $('alertStatus').textContent = 'This computer has no English voice of its own, so it will stay quiet.';
+  });
   $('testAlert').addEventListener('click', async () => {
     const r = await send('crga-test-alert');
     const say = $('alertStatus');

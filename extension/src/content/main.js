@@ -146,7 +146,14 @@
     hud.showEnded(who, why, state.videoRect, short);
     log('chat ended by', who, why);
     noteChat(who, why);
+    // A woman skipped you. (Not if it is only a guess that she is one, or she may be a child; and not when
+    // the next one is there already: they would hear it.)
+    if (who === 'them' && settings.sayWhenLeft && judge.femaleConfirmed && /^(face|voice)$/.test(judge.femaleBy) && !judge.looksYoung && !state.remotes.length) {
+      const voiceName = line.say({ volume: settings.sayVolume, onEnd: (how) => log('line:', how) });
+      log('line:', voiceName ? `"${CRGA.LINE}" (${voiceName})` : 'no voice on this computer');
+    }
   }
+  const line = CRGA.createLine();
 
   // The last chats, for "Copy diagnostics": who ended each one, why, and what the models said about the
   // face in its last frames. Numbers only, no pictures. Kept in this browser (also after the page
@@ -661,6 +668,7 @@
   }
 
   function newPartner(key) {
+    line.stop(); // (they must not hear it)
     // someone joining or leaving a group chat: still the same chat, not a new stranger
     const before = String(state.partnerKey || '').split('+');
     const ids = key.split('+');
@@ -1386,6 +1394,7 @@
     ear.dispose();
     spotter.dispose();
     alarm.dispose();
+    line.stop();
     try {
       if (bodyNet) bodyNet.dispose(); // also cancels a body-model load still in flight
     } catch (_) {

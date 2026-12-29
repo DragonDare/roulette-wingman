@@ -93,19 +93,31 @@
   }
 
   /**
-   * When is it sure enough? A woman's voice protects her for good and calls you over, so that takes more than
-   * a man's; `heard` 12 is about half a second of clear voice. Measured with test/sim/voice.mjs.
+   * When is it sure enough? `heard` 12 is about half a second of clear voice, 25 a second. A woman's voice protects her for
+   * good and calls you over, so that takes more than a man's (test/sim/voice.mjs).
+   * A man: any of these. Measured with 1,814 people of Common Voice on their own microphones, whom the model never heard
+   * (training/voice/cv_*.py; before: z 2.5 at once, whatever the pitch):
+   *  - what is behind her can say "man" before she has begun: somebody else in the room, for a moment. So at once only
+   *    if it is very sure, or the pitch is known and no woman's; otherwise after a second.
+   *  - some men never get above 2.5, however long they talk. With a voice that is not high, 1 is enough after a while.
    */
-  const SURE = { female: -3, male: 2.5, heard: 12 };
+  const SURE = { female: -3, heard: 12 };
+  const MALE = [
+    { z: 3.5, heard: 12 },
+    { z: 2.5, heard: 12, hz: 200 },
+    { z: 2.5, heard: 25 },
+    { z: 1, heard: 38, hz: 165 },
+  ];
   const MAYBE_FEMALE = { z: -1.5, heard: 8 }; // not sure yet, but more likely a woman: she gets more time
   /**
    * @param net VoiceNet
-   * @param f0 the pitch, only to show it  @param lean above 0: sooner "man", below: sooner "woman" (your setting)
+   * @param f0 the median pitch so far (null: not known yet)  @param lean above 0: sooner "man", below: sooner "woman" (your setting)
    * @returns { gender, f0, confidence, voicedSeconds, z } or null (not sure yet)
    */
   CRGA.voiceSays = function voiceSays(net, { f0 = null, lean = 0 } = {}) {
     const z = net.z + lean;
-    if (net.heard < SURE.heard || (z > SURE.female && z < SURE.male)) return null;
+    const man = MALE.some((r) => z >= r.z && net.heard >= r.heard && (!r.hz || (f0 > 0 && f0 <= r.hz)));
+    if (!man && (net.heard < SURE.heard || z > SURE.female)) return null;
     return { gender: z > 0 ? 'male' : 'female', f0, confidence: 1 / (1 + Math.exp(-Math.abs(z))), voicedSeconds: net.heard / 25, z };
   };
   CRGA.maybeWoman = (net, lean = 0) => net.heard >= MAYBE_FEMALE.heard && net.z + lean < MAYBE_FEMALE.z;
