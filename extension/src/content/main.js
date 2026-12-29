@@ -143,7 +143,8 @@
     ends[who]++;
     endLog.push(why ? `${who}: ${why}` : who);
     if (endLog.length > 30) endLog.shift();
-    hud.showEnded(who, why, state.videoRect, short);
+    const own = who === 'them' && judge.seemedFemale ? String(settings.leftText || '').trim() : '';
+    hud.showEnded(who, why, state.videoRect, short, own);
     log('chat ended by', who, why);
     noteChat(who, why);
     // A woman skipped you. (Not if it is only a guess that she is one, or she may be a child; and not when

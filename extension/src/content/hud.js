@@ -328,13 +328,15 @@
      * @param why e.g. "face hidden, hair/body looks male (83%)", or ''
      * @param short the same in fewer words, for the panel
      * @param rect where the stranger's video is (null: top centre of the page)
+     * @param own your own words for it ('': the usual ones)
      */
-    function showEnded(who, why, rect, short = why, ms = 3000) {
+    function showEnded(who, why, rect, short = why, own = '', ms = 3000) {
       hideNote();
-      showLine(ended, who, ENDED[who], why, rect);
+      const says = own || ENDED[who];
+      showLine(ended, who, says, why, rect);
       clearTimeout(endedTimer);
       endedTimer = setTimeout(hideEnded, ms);
-      const b = line('span', short ? `${who}: ` : ENDED[who]);
+      const b = line('span', short ? `${who}: ` : says);
       b.className = `who ${who}`;
       fields.last.replaceChildren(b, ...(short ? [short] : []));
       fields.last.title = `Last chat: ${ENDED[who]}${why ? `, ${why}` : who === 'them' ? ' (they pressed Next or lost their connection: the two look the same from here)' : ''}`;

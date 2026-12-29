@@ -23,6 +23,7 @@ function paint() {
   $('alertSound').checked = settings.alertSound !== false;
   $('alertFlash').checked = settings.alertFlash !== false;
   $('alertSite').checked = settings.alertSite !== false;
+  if (document.activeElement !== $('leftText')) $('leftText').value = settings.leftText || ''; // (not while you type)
   $('sayWhenLeft').checked = settings.sayWhenLeft === true;
   $('showHud').checked = settings.showHud;
   $('showBoxes').checked = settings.showBoxes;
@@ -131,6 +132,10 @@ async function init() {
   $('alertSound').addEventListener('change', (e) => save({ alertSound: e.target.checked }));
   $('alertFlash').addEventListener('change', (e) => save({ alertFlash: e.target.checked }));
   $('alertSite').addEventListener('change', (e) => save({ alertSite: e.target.checked }));
+  // (saved with every letter: the popup closes as soon as you click anywhere else, and then it's too late. At most 40
+  // letters, and Chrome allows 120 saves a minute)
+  $('leftText').addEventListener('input', (e) => save({ leftText: e.target.value.trim() }).catch(() => {}));
+  $('leftText').addEventListener('change', (e) => save({ leftText: e.target.value.trim() }).catch(() => {}));
   const line = CRGA.createLine();
   $('sayWhenLeft').addEventListener('change', (e) => {
     save({ sayWhenLeft: e.target.checked });

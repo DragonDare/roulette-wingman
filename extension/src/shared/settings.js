@@ -61,6 +61,7 @@
     alertSite: true,
     nobodyMs: 60000,
     undecidedMs: 60000, // the same for somebody the filter still can't decide about after so long
+    leftText: '', // your own words for "They skipped you", when it was a woman ('': those)
     sayWhenLeft: false, // a woman has skipped you: the computer says "She wasn't worth it" (say.js)
     sayVolume: 1,
 

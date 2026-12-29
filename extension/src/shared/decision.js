@@ -571,6 +571,17 @@
       return Math.max(0, ms - (now - Math.max(since, this.firstFrameAt, this.lastFaceAt, this.lastSomeoneAt, lastVoiceAt)));
     }
 
+    /**
+     * Somebody has left: was it a woman? Only for what is said about it (your own text), so a face that looks more like a
+     * woman's than a man's is enough: many leave before the filter is sure. Not somebody who may be a child.
+     */
+    get seemedFemale() {
+      if (this.mayBeChild || (this.youngLooks.length && this.youngScore >= YOUNG.hold)) return false;
+      if (this.femaleConfirmed && (this.femaleBy === 'face' || this.femaleBy === 'voice')) return true;
+      const h = this.history.filter((f) => f.clear);
+      return h.length > 0 && averageMale(h) < 0.5;
+    }
+
     /** The last frames say female, but not clearly enough to protect her for good yet. */
     get leansFemale() {
       const l = this.history.slice(-FEMALE_CONFIRM.frames);
