@@ -52,7 +52,7 @@ Turn updates off:
 
 ## Good to know
 
-- It makes mistakes, in both directions: it goes by looks and voice only. Press **Keep** on the panel for someone it should never skip.
+- It makes mistakes, in both directions: it goes by looks and voice only. (Posters and photos on their wall don't count: it can tell them from people.) Press **Keep** on the panel for someone it should never skip.
 - **Children:** Chatroulette is for adults. Somebody who looks like a child is skipped, and *Looks young: check their age* means it isn't sure. It misses many teenagers: if somebody could be under 18, skip them yourself.
 - Your microphone is used to hear your two words and whether you are talking, on your computer only. No sound is kept, just a few numbers describing your words.
 - Chatroulette's rules may forbid tools like this; using it is your own decision.

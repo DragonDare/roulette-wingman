@@ -329,7 +329,25 @@
   }
 
   /** P(man / woman / nobody) for the whole picture (letter-boxed into a square, grey bars). */
-  net.classify = async function classify(source) {
+  /** Paints over a face on the wall, and what belongs to it, in the colour around it. (r: { x, y, width, height }, the face in the canvas) */
+  function cover(r) {
+    const S = net.spec.size;
+    const x = Math.max(1, Math.floor(r.x - 0.7 * r.width));
+    const y = Math.max(1, Math.floor(r.y - 0.7 * r.height));
+    const w = Math.min(S - 1, Math.ceil(r.x + 1.7 * r.width)) - x;
+    const h = Math.min(S - 1, Math.ceil(r.y + 1.9 * r.height)) - y;
+    if (w < 1 || h < 1) return;
+    const sum = [0, 0, 0, 0];
+    for (const [a, b, c, d] of [[x - 1, y, 1, h], [x + w, y, 1, h], [x, y - 1, w, 1], [x, y + h, w, 1]]) {
+      const px = ctx.getImageData(a, b, c, d).data;
+      for (let i = 0; i < px.length; i += 4) for (let k = 0; k < 4; k++) sum[k] += k < 3 ? px[i + k] : 1;
+    }
+    ctx.fillStyle = `rgb(${sum.slice(0, 3).map((v) => Math.round(v / sum[3])).join()})`;
+    ctx.fillRect(x, y, w, h);
+  }
+
+  /** @param pictures faces on the wall that it must not see: [{ x, y, width, height }] in the video's own pixels */
+  net.classify = async function classify(source, pictures = []) {
     const t0 = performance.now();
     const S = net.spec.size;
     const sw = source.videoWidth || source.width;
@@ -340,6 +358,7 @@
     ctx.fillStyle = 'rgb(128,128,128)';
     ctx.fillRect(0, 0, S, S);
     ctx.drawImage(source, (S - w) / 2, (S - h) / 2, w, h);
+    for (const f of pictures) cover({ x: (S - w) / 2 + k * f.x, y: (S - h) / 2 + k * f.y, width: k * f.width, height: k * f.height });
     const x = picture();
     const probs = TF.tidy(() => answer(embed(x)));
     x.dispose();

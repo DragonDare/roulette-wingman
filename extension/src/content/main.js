@@ -180,6 +180,7 @@
     if (judge.youngScore > -0.75) c.youngLooks = judge.youngLooks.map((y) => Math.round(y * 10) / 10); // (look by look)
     if (judge.someone.length) c.body = judge.someone.map((p) => `${n(p.man)}/${n(p.woman)}/${n(p.none)}`); // (man / woman / nobody, %)
     if (judge.crowd.length) c.crowd = judge.crowd; // (frames with two or more faces: how many people that made, and why)
+    if (judge.pictures.length) c.pictures = judge.pictures; // (taken for a poster, a photo or a painting: male %, size, how sure it is a face)
     if (state.lastVoiceAt > -Infinity) c.talked = `${Math.round((performance.now() - state.lastVoiceAt) / 1000)} s before the end${ear.heardAt > state.partnerSince ? '' : ' (pitch only)'}`;
     if (groups.since != null) c.groupAfterMs = Math.round(performance.now() - groups.since); // since their second video came
     if (judge.voiceVerdict) c.voice = `${judge.voiceVerdict.gender}${hz(judge.voiceVerdict)}${judge.voiceVerdict.z ? `, model ${judge.voiceVerdict.z.toFixed(1)}` : ' (pitch only)'}`;
@@ -329,9 +330,9 @@
 
     const res = state.lastResult;
     const locked = judge.locked && !judge.decided;
-    const faces = res && !locked ? res.faces : [];
+    const faces = res && !locked ? res.faces.filter((f) => CRGA.isSomebody(f, now)) : [];
     const tips = {};
-    const faceNote = locked ? 'protected ✓' : res && res.none ? 'no picture yet' : res && res.dark ? 'camera dark' : 'no face';
+    const faceNote = locked ? 'protected ✓' : res && res.none ? 'no picture yet' : res && res.dark ? 'camera dark' : res && res.faces.some(CRGA.isPicture) ? 'only a picture' : 'no face';
     if (locked) tips.face = 'Protected: her face is not checked any more';
     const seen = state.lastBody;
     let body = null;
@@ -558,9 +559,8 @@
   }
   const SPLIT_FRAMES = 3;
   const TOGETHER_INTERVAL_MS = 100;
+  const WHO_INTERVAL_MS = 150;
   const framesOf = (v) => (v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality().totalVideoFrames : 0);
-  /** The most people in any one of these stranger videos. */
-  const peopleIn = (analysed, maybe) => Math.max(0, ...analysed.map((a) => CRGA.peopleIn(judge.usableFaces(a.res.faces), maybe, judge.locked)));
   const WITH_THEM_MS = 4000; // so long after they came, your talking is for them
   function skipGroup(people) {
     encounters.markSeen();
@@ -1068,9 +1068,10 @@
           face.tiebreak = judge.ageOpen && bodyModelReady() ? bodyNet : null;
           const res = await face.analyze(video);
           if (state.partnerKey !== key || !filterOn() || !alive() || judge.decided) return;
+          if (res) for (const f of res.faces) f.video = 0;
           state.splitSeen = split && res && twoInOne(video, res) ? state.splitSeen + 1 : 0;
           if (state.splitSeen >= SPLIT_FRAMES) return skipGroup(3);
-          if (res && !res.dark) handleDecision(judge.addFaceFrame(res.faces, performance.now(), peopleIn([{ res }])));
+          if (res && !res.dark) handleDecision(judge.addFaceFrame(res.faces, performance.now()));
           if (judge.decided) return;
         } else state.splitSeen = 0;
         // (called over a little later: while a second person was on screen it looked like a group)
@@ -1129,7 +1130,7 @@
         dark: analysed.every((a) => a.res.dark),
         lowLight: analysed.some((a) => a.res.lowLight),
         brightness: analysed[0].res.brightness,
-        faces: analysed.flatMap((a) => a.res.faces),
+        faces: analysed.flatMap((a, video) => a.res.faces.map((f) => Object.assign(f, { video }))),
         ms: analysed.reduce((s, a) => s + a.res.ms, 0),
       };
       state.lastResult = merged;
@@ -1148,9 +1149,10 @@
         return;
       }
       const t = performance.now();
-      const people = peopleIn(analysed);
-      const maybePeople = peopleIn(analysed, true);
-      const d = judge.addFaceFrame(merged.faces, t, people, maybePeople);
+      const d = judge.addFaceFrame(merged.faces, t);
+      const [people, maybePeople] = [judge.people.at(-1), judge.maybePeople.at(-1)];
+      // somebody or a picture on the wall? The next look will tell, or the one after it
+      if (judge.waiting(t)) delay = Math.min(delay, WHO_INTERVAL_MS);
       // two people together: the next looks come sooner (as many as before are needed)
       if (state.splitSeen > 0 || (settings.onlyAlone !== false && maybePeople >= 2 && (people >= 2 || !judge.alone()))) delay = Math.min(delay, TOGETHER_INTERVAL_MS);
       if (settings.showBoxes) hud.drawBoxes(analysed, buildView().rule);
@@ -1159,7 +1161,7 @@
       if (!d && merged.faces.length && judge.maybeFemale) callYou(judge.looksYoung ? 'young' : 'maybe');
       // no face visible: does the body / clothing look male? (CLIP, a few times a second)
       if (!d && !judge.decided && !judge.locked && !judge.faceDecides(t) && !merged.dark) {
-        const p = await bodyCheck(analysed[0].video);
+        const p = await bodyCheck(analysed[0].video, analysed[0].res);
         if (p && !face.gpuLost() && state.partnerKey === key && !judge.decided && filterOn() && alive()) handleDecision(judge.addBodyFrame(p, performance.now()));
         // (not at once: her face or voice may still show up)
         if (!judge.decided && !judge.locked && judge.maybeWoman && performance.now() - state.partnerSince > HIDDEN_CALL_MS) callYou('maybe-hidden');
@@ -1255,7 +1257,7 @@
   }
   /** Can the second model tell whether somebody looks under age, now or as soon as it's loaded? (Nobody is protected before that.) */
   const canTellAge = () => !!bodyNet && !bodyDisabled && bodyNet.usable() && face.usingModel === 'crga' && (bodyNet.ready ? !!(bodyNet.face && bodyNet.face.young) : !bodyNet.error);
-  async function bodyCheck(video) {
+  async function bodyCheck(video, res) {
     if (settings.bodyCheck === false || !bodyModelReady()) return null;
     const now = performance.now();
     // on a slow computer, check less often (the face detector still gets ~1/3 of the time)
@@ -1263,7 +1265,9 @@
     if (now - lastBodyAt < every) return null;
     if (samePictureAgain('body', video, state.partnerKey, 2 * STILL_MS)) return null;
     lastBodyAt = now;
-    const p = await bodyNet.classify(video);
+    // (without the people on their posters)
+    const s = 1 / res.scale;
+    const p = await bodyNet.classify(video, res.faces.filter(CRGA.isPicture).map((f) => ({ x: s * f.x, y: s * f.y, width: s * f.width, height: s * f.height })));
     state.lastBody = { ...p, at: performance.now() };
     if (debug) log('body', `man ${pct(p.man)} woman ${pct(p.woman)} nobody ${pct(p.none)} ${p.ms}ms`);
     return p;

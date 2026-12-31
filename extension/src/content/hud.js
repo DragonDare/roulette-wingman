@@ -451,8 +451,16 @@
     }
 
     /** @param list [{video, res}] one entry per stranger video that was analysed */
+    const SURELY_A_FACE = 0.6; // so sure must the detector have been once (artwork and patterns are mostly below)
     function drawBoxes(list, rule) {
-      if (!(list || []).some(({ res }) => res && res.faces.length)) return clearBoxes();
+      // (only around people, who have moved by themselves: not around a poster or a painting, nor what may be one, nor what
+      // doesn't count)
+      const people = (res) => {
+        const least = (f) => (f.lowLight ? Math.min(rule.minScore, rule.lowLightMinScore ?? rule.minScore) : rule.minScore);
+        return res ? res.faces.filter((f) => f.score >= least(f) && Math.min(f.width, f.height) >= rule.minSize && CRGA.isAlive(f) && (f.lowLight || !f.who || f.who.best >= SURELY_A_FACE)) : [];
+      };
+      list = (list || []).map(({ video, res }) => ({ video, res: res && { ...res, faces: people(res) } }));
+      if (!list.some(({ res }) => res && res.faces.length)) return clearBoxes();
       drawn = true;
       const dpr = window.devicePixelRatio || 1;
       if (boxes.width !== Math.round(innerWidth * dpr) || boxes.height !== Math.round(innerHeight * dpr)) {
@@ -463,7 +471,7 @@
       }
       bctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       bctx.clearRect(0, 0, innerWidth, innerHeight);
-      for (const { video, res } of list || []) drawVideoBoxes(video, res, rule);
+      for (const { video, res } of list) drawVideoBoxes(video, res, rule);
     }
 
     function drawVideoBoxes(video, result, rule) {
@@ -485,9 +493,6 @@
         const y = cr.top + y0 * cr.sy;
         const pm = CRGA.maleScore(f);
         const color = pm >= rule.male ? '#ef4444' : 1 - pm >= rule.female ? '#22c55e' : '#f59e0b';
-        const minScore = f.lowLight ? Math.min(rule.minScore, rule.lowLightMinScore ?? rule.minScore) : rule.minScore;
-        const usable = f.score >= minScore && Math.min(f.width, f.height) >= rule.minSize;
-        bctx.setLineDash(usable ? [] : [4, 4]);
         bctx.strokeStyle = color;
         bctx.strokeRect(x, y, w, h);
         const label = `${f.gender === 'male' ? 'M' : 'F'} ${pct(f.prob)}`;

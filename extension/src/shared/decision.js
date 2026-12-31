@@ -2,8 +2,9 @@
  * PartnerJudge: decides, for the current stranger, whether to skip or keep.
  *
  * Rules (agreed with the user):
- *  - Any confidently male face on screen => skip ("balanced": 2 of the last 3 frames with a face).
- *    The face model itself must call it male: hair and clothes alone (second model) don't.
+ *  - Whoever is in front of the camera has a confidently male face => skip ("balanced": 2 of the last 3 frames with a
+ *    face). The face model itself must call it male: hair and clothes alone (second model) don't.
+ *  - Posters, photos and paintings on the wall are nobody (motion.js: they move only when the camera does).
  *  - Camera shows no face => do nothing automatically. Listen instead: if the first
  *    voice heard is male => skip immediately; if it's female => keep. If they look like a woman
  *    (the face seen before, or hair and clothes), a male voice must be deeper and heard for longer.
@@ -113,15 +114,30 @@
   // `lockedScore`: once she is protected, a second face must be clearer than that. On the real site something in a woman's background
   // scored 0.57-0.68 and moved, in 5 of 7 looks: one more, and she would have been skipped in the middle of the conversation.
   /**
-   * Which of these faces (from ONE video) are people for sure? moved: how far, in px of the 640 px picture, within up to a second
-   * (face-analyzer.js; missing: the first picture, or nobody at all has moved for a while). In the test videos (alone-test.mjs) a
-   * poster has 0.01-0.14, a woman who holds very still 0.3-1.7 (once 0.1).
+   * Is this "face" a poster, a photo or a painting, as far as is known by now? It moves only when the camera does (`who`: see
+   * motion.js, set by face-analyzer.js; the tests also say `moved`, in px). A woman with pictures of men on her wall was skipped as
+   * a man on the real site, because the most male face in the whole video counted, whoever it was.
    */
-  const clearFaces = (faces, minScore = ALONE.minScore) => faces.filter((f) => (f.score ?? 1) >= minScore && !(f.moved < ALONE.still));
+  const isPicture = (f) => (f.who ? f.who.alive === false : f.moved < ALONE.still);
+  /** Not known yet (the first look, or the video stands still). Only for so long: then it counts as somebody. */
+  const UNKNOWN_MS = 1000;
+  const STILL_MS = 2000;
+  const isUnknown = (f, now) => !!f.who && f.who.alive === null && now - f.who.since < UNKNOWN_MS;
+  const isSomebody = (f, now) => !isPicture(f) && !isUnknown(f, now);
+  /** Has moved by themselves: certainly not a picture. (It takes that to be a second person: the poster beside a woman who lay in bed with her phone, and moved no more than the wall, made "two people".) */
+  const isAlive = (f) => (f.who ? f.who.alive === true : !(f.moved < ALONE.still));
+  const sizeOf = (f) => Math.min(f.width, f.height ?? f.width);
+  /** Which of these faces (from ONE video) are people for sure? (the one who is most likely in front of the camera needs less than the others) */
+  const clearFaces = (faces, minScore = ALONE.minScore) => {
+    const alive = faces.filter((f) => (f.score ?? 1) >= minScore && isAlive(f));
+    const main = alive.reduce((a, f) => (!a || (f.who?.moves ?? 0) > (a.who?.moves ?? 0) ? f : a), null);
+    return alive.filter((f) => f === main || !f.who || f.who.certain);
+  };
   /** Two videos in one, with a straight line between them (main.js, twoInOne): that says a lot by itself, a faint face will do. */
-  const movingFaces = (faces) => faces.filter((f) => !(f.moved < ALONE.still));
-  /** ... and which may be? All but a poster: it stands still while somebody else moves, for longer than people do (watched: ms). */
-  const maybeFaces = (faces) => (faces.some((f) => f.moved >= ALONE.still) ? faces.filter((f) => !(f.moved < ALONE.still && !(f.watched < ALONE.posterMs))) : faces);
+  const movingFaces = (faces) => faces.filter(isAlive);
+  /** ... and which may be? All but a picture: it stands still while somebody else moves, for longer than people do (watched: ms). */
+  const maybeFaces = (faces) =>
+    faces.some((f) => (f.who ? f.who.alive === true : f.moved >= ALONE.still)) ? faces.filter((f) => !(isPicture(f) && !((f.who ? f.who.at - f.who.since : f.watched) < ALONE.posterMs))) : faces;
   /**
    * How many people do these faces (from ONE video) show? A second face counts if it is clear (see ALONE), a face of
    * its own (not the same face found twice) and not much smaller than the biggest one: a photo on the
@@ -134,11 +150,10 @@
     if (!faces || faces.length < 2) return faces ? faces.length : 0;
     const clear = [...(maybe ? maybeFaces(faces) : clearFaces(faces, locked ? ALONE.lockedScore : ALONE.minScore))];
     if (clear.length < 2) return 1;
-    const size = (f) => Math.min(f.width, f.height ?? f.width);
-    const big = Math.max(...clear.map(size));
+    const big = Math.max(...clear.map(sizeOf));
     const kept = [];
-    for (const f of clear.sort((a, b) => size(b) - size(a))) {
-      const s = size(f);
+    for (const f of clear.sort((a, b) => sizeOf(b) - sizeOf(a))) {
+      const s = sizeOf(f);
       if (s < ALONE.minRatio * big) continue;
       const cx = (f.x ?? 0) + f.width / 2;
       const cy = (f.y ?? 0) + (f.height ?? f.width) / 2;
@@ -171,6 +186,8 @@
     const mean = frames.reduce((a, f) => a + Math.log(p(f.maleScore) / (1 - p(f.maleScore))), 0) / frames.length;
     return 1 / (1 + Math.exp(-mean));
   };
+  const LOOKS = 40; // so many looks are remembered
+  const WALL_MS = 10000; // a picture of a man was seen within so long: then "looks like a man" about the whole video says nothing
   const LEAN_MIN = 0.55;
   const LEAN_MARGIN = 0.1;
 
@@ -206,7 +223,10 @@
     }
 
     reset() {
-      this.history = []; // one entry per analysed frame that contained a usable face
+      this.frames = []; // the last looks: { now, faces, people, maybe }, as they were seen
+      this.looks = []; // ... those with a usable face
+      this.agesBefore = 0; // looks at their age that have dropped out of `looks`
+      this.history = []; // what they say about whoever is in front of the camera, with what is known by now (see judged())
       this.framesAnalyzed = 0;
       this.firstFrameAt = -Infinity; // first picture of this stranger (the idle time starts here)
       this.lastFaceAt = -Infinity;
@@ -217,6 +237,7 @@
       this.lookedMs = 0; // for how long they have been looked at
       this.crowd = []; // diagnostics: the faces of the last frames with two or more, and how many people that made
       this.faintFaces = 0; // frames in a row with only a faint, undecided "face"
+      this.manOnWallAt = -Infinity; // when a picture of a man was last seen
       this.femaleConfirmed = false;
       this.femaleBy = null; // 'face' | 'voice'
       this.voiceVerdict = null;
@@ -307,25 +328,39 @@
     /**
      * Feed one analysed video frame.
      * @param faces [{gender:'male'|'female', prob, score, width, height}]
-     * @param people how many people are in the video (default: counted from the faces)
+     *   more about each: `who` (motion.js), `video` (which of several strangers' videos it is in)
+     * @param people how many people are in the video (default: counted from the faces, again at every look, with what is known by then)
      * @param maybePeople ... and how many there may be, with the faint faces
      * @returns null | {action:'skip', reason:'male-face' | 'not-alone', ...} | {action:'keep', reason:'female-face'}
      */
     addFaceFrame(faces, now, people, maybePeople) {
       if (this.decided) return null;
       if (!this.framesAnalyzed++) this.firstFrameAt = now;
-      // any real detection, even a face too small to judge, means someone is there (idle rule)
-      if ((faces || []).some((f) => f.score >= this.minScoreFor(f))) this.lastSomeoneAt = now;
+      // any real detection, even a face too small to judge, means someone is there (idle rule). A picture doesn't, once
+      // it has been looked at for a while (somebody who sits very still at first must not go as "nobody")
+      if ((faces || []).some((f) => f.score >= this.minScoreFor(f) && !(isPicture(f) && (!f.who || now - f.who.since > STILL_MS)))) this.lastSomeoneAt = now;
       const usable = this.usableFaces(faces);
       this.lastFaces = usable;
-      // (people: counted per video by the caller; two videos are a group chat, not this)
-      this.people.push(people ?? peopleIn(usable));
-      if (this.people.length > 12) this.people.shift();
-      this.maybePeople = [...this.maybePeople, maybePeople ?? people ?? peopleIn(usable, true)].slice(-3);
+      const look = { now, faces: usable, people, maybe: maybePeople ?? people };
+      this.frames = [...this.frames, look].slice(-12);
+      if (usable.length) this.looks.push(look);
+      const ages = (l) => {
+        // (of the clear faces, if there are any: not a child's photo on the wall, or a pattern that only looks a little like a face)
+        const here = l.faces.filter((f) => isSomebody(f, now));
+        const clear = here.filter((f) => (f.score ?? 1) >= ALONE.minScore);
+        const young = (clear.length ? clear : here).map((f) => f.young).filter((y) => y != null);
+        return young.length ? Math.max(...young) : null;
+      };
+      while (this.looks.length > LOOKS) if (ages(this.looks.shift()) != null) this.agesBefore++;
+      // (per video: two videos are a group chat, not this)
+      const count = (l, maybe) => Math.max(0, ...[...new Set(l.faces.map((f) => f.video))].map((v) => peopleIn(l.faces.filter((f) => f.video === v), maybe, this.locked)));
+      this.people = this.frames.map((l) => l.people ?? count(l, false));
+      this.maybePeople = this.frames.slice(-3).map((l) => l.maybe ?? count(l, true));
       this.lookedMs = now - this.firstFrameAt;
       if (usable.length > 1) {
         const n = this.people[this.people.length - 1];
-        this.crowd = [...this.crowd, `${n}: ${usable.map((f) => `${Math.round(f.width)}px s${Math.round(100 * f.score)}${f.moved == null ? '' : ` moved ${f.moved.toFixed(2)}`} @${Math.round(f.x ?? 0)},${Math.round(f.y ?? 0)}`).join(' + ')}`].slice(-8);
+        const way = (w) => (w && w.px != null ? ` moved ${w.px.toFixed(2)}${w.cam == null ? '' : ` (camera ${w.cam.toFixed(1)})`}${w.alive === false ? ' picture' : ''}` : '');
+        this.crowd = [...this.crowd, `${n}: ${usable.map((f) => `${Math.round(f.width)}px s${Math.round(100 * f.score)}${way(f.who)} @${Math.round(f.x ?? 0)},${Math.round(f.y ?? 0)}`).join(' + ')}`].slice(-8);
       }
       if (this.s.onlyAlone !== false && !this.keptByUser) {
         const [w, n] = this.femaleConfirmed ? [ALONE.lockedWindow, ALONE.lockedNeeded] : [ALONE.window, ALONE.needed];
@@ -335,15 +370,15 @@
           return this.decided;
         }
       }
-      if (!usable.length) return null;
+      if (usable.some((f) => isPicture(f) && maleScore(f) >= 0.5)) this.manOnWallAt = now;
+      const here = usable.filter((f) => !isPicture(f));
+      if (!here.length) return null;
 
       this.lastFaceAt = now;
-      // (of the clear faces, if there are any: not a child's photo on the wall, or a pattern that only looks a little like a face)
-      const clear = clearFaces(usable);
-      const young = (clear.length ? clear : usable).map((f) => f.young).filter((y) => y != null);
-      if (young.length && !this.keptByUser) {
-        this.youngLooks = [...this.youngLooks, Math.max(...young)].slice(-YOUNG.window);
-        const n = ++this.ageLooks;
+      const seen = this.keptByUser ? [] : this.looks.map(ages).filter((y) => y != null);
+      if (seen.length && ages(this.looks[this.looks.length - 1]) != null) {
+        this.youngLooks = seen.slice(-YOUNG.window);
+        const n = (this.ageLooks = this.agesBefore + seen.length);
         if (n >= YOUNG.looks && n <= YOUNG.window && !this.withYou && this.youngScore >= (n < YOUNG.window ? YOUNG.sure : YOUNG.skip)) {
           this.decided = { action: 'skip', reason: 'young' };
           return this.decided;
@@ -353,8 +388,7 @@
           if (!this.withYou) Object.assign(this, { femaleConfirmed: false, femaleBy: null });
         }
       }
-      const scores = usable.map(maleScore);
-      const faint = usable.every((f) => f.score < GHOST.maxScore) && scores.every((sc) => sc >= GHOST.minMale);
+      const faint = here.every((f) => f.score < GHOST.maxScore) && here.every((f) => maleScore(f) >= GHOST.minMale);
       this.faintFaces = faint ? this.faintFaces + 1 : 0;
       if (!faint && this.faceDecides(now)) {
         // a real face is visible: the face decides, not the body
@@ -363,20 +397,10 @@
         this.someone = [];
       }
       if (this.locked) return null; // female confirmed: stay, whatever appears later
-      const top = Math.max(...scores);
       const rule = this.activeRule();
-      // the most male face that the face model itself calls male (0: none)
-      const agreed = Math.max(0, ...usable.filter(faceSaysMale).map(maleScore));
-      this.history.push({
-        maleScore: top,
-        agreed,
-        faces: usable.map((f) => ({ male: maleScore(f), net: f.pNet, clip: f.pClip, px: Math.round(f.width), score: f.score, dim: !!f.lowLight })), // (diagnostics)
-        female: scores.every((sc) => 1 - sc >= this.s.femaleThreshold),
-        sure: usable.every(surelyFemale),
-        clear: usable.some((f) => f.score >= GHOST.maxScore), // certainly a face, not a pattern taken for one
-      });
       const keep = Math.max(rule.window, this.rule.window, AFTER_FEMALE.window, FEMALE_CONFIRM.noMaleWithin, FEMALE_CONFIRM.slowFrames) + 1;
-      if (this.history.length > keep) this.history.shift();
+      // (all of them again: what was not known a look ago, person or picture, may be known now)
+      this.history = this.looks.map((l) => this.judged(l, now)).filter(Boolean).slice(-keep);
 
       // Rule 1: enough clearly-male frames in the window.
       const recent = this.history.slice(-rule.window);
@@ -426,6 +450,60 @@
         }
       }
       return null;
+    }
+
+    /**
+     * What one look says about whoever is in front of the camera: in each video the biggest face that isn't a picture. Not the
+     * others: photos on the wall, a television, somebody far behind. (Two people next to each other: that's the "not alone" rule;
+     * if that is turned off, a man beside them counts here.)
+     * @returns { maleScore, agreed, female, sure, clear, faces } or null: nothing, or not known yet who is a picture
+     */
+    judged(look, now) {
+      const who = [];
+      for (const v of new Set(look.faces.map((f) => f.video))) {
+        const here = look.faces.filter((f) => f.video === v && !isPicture(f));
+        if (!here.length) continue;
+        const main = here.reduce((a, f) => (sizeOf(f) > sizeOf(a) ? f : a));
+        if (isUnknown(main, now)) continue;
+        // A man and a woman, and it can't be told who of them is alive (in the dark, in bed with the phone): she may be. Unless
+        // he moves far more than she does
+        const more = (a, b) => a.usual >= 0.3 && b.usual != null && a.usual >= 3 * b.usual;
+        if (main.who && !main.who.alive && maleScore(main) >= 0.5 && here.some((f) => sizeOf(f) >= ALONE.minRatio * sizeOf(main) && maleScore(f) < 0.5 && !more(main.who, f.who))) continue;
+        // (their own face wasn't found this time, only a small one somewhere behind them)
+        if (main.who && sizeOf(main) < ALONE.minRatio * this.biggest(v, look.now)) continue;
+        who.push(main);
+        if (this.s.onlyAlone === false) who.push(...here.filter((f) => f !== main && (!f.who || f.who.alive) && sizeOf(f) >= ALONE.minRatio * sizeOf(main)));
+      }
+      if (!who.length) return null;
+      const scores = who.map(maleScore);
+      return {
+        maleScore: Math.max(...scores),
+        agreed: Math.max(0, ...who.filter(faceSaysMale).map(maleScore)), // the most male face that the face model itself calls male (0: none)
+        female: scores.every((sc) => 1 - sc >= this.s.femaleThreshold),
+        sure: who.every(surelyFemale),
+        clear: who.some((f) => f.score >= GHOST.maxScore), // certainly a face, not a pattern taken for one
+        faces: who.map((f) => ({ male: maleScore(f), net: f.pNet, clip: f.pClip, px: Math.round(f.width), score: f.score, dim: !!f.lowLight })),
+      };
+    }
+
+    /** The biggest face of somebody in this video, within three seconds of then. */
+    biggest(video, then) {
+      let big = 0;
+      for (const l of this.looks) if (Math.abs(l.now - then) <= 3000) for (const f of l.faces) if (f.video === video && f.who && f.who.alive) big = Math.max(big, sizeOf(f));
+      return big;
+    }
+
+    /** Somebody or a picture: not known yet for the face that counts. (The next look should come soon.) */
+    waiting(now) {
+      const l = this.looks[this.looks.length - 1];
+      return !this.decided && !this.locked && !!l && l.now === this.lastFaceAt && l.faces.some((f) => isUnknown(f, now));
+    }
+
+    /** The pictures on their wall, as they were last seen (diagnostics). */
+    get pictures() {
+      const last = new Map();
+      for (const l of this.looks) for (const f of l.faces) if (f.who && f.who.alive === false) last.set(f.who, f);
+      return [...last.values()].slice(-6).map((f) => `${Math.round(100 * maleScore(f))} ${Math.round(f.width)}px s${Math.round(100 * f.score)}${f.who.px == null ? '' : ` moved ${f.who.px.toFixed(2)}${f.who.cam == null ? '' : ` (camera ${f.who.cam.toFixed(1)})`}`}`);
     }
 
     /** Nobody else in her video lately (with onlyAlone off: always). */
@@ -547,6 +625,7 @@
       this.womanHistory = [...this.womanHistory, p.woman].slice(-BODY.window);
       this.someone = [...this.someone, { ...(p.lean || p), none: p.none }].slice(-SOMEONE.window);
       if (this.lookedFemale) return null; // the face said more than hair and clothes can
+      if (now - this.manOnWallAt < WALL_MS) return null; // (it sees the whole picture, and there is a man on the wall)
       this.bodyHistory.push(p.man);
       if (this.bodyHistory.length > BODY.window) this.bodyHistory.shift();
       const thr = this.s.bodyMaleThreshold ?? 0.8;
@@ -704,6 +783,8 @@
   CRGA.peopleIn = peopleIn;
   CRGA.clearFaces = clearFaces;
   CRGA.movingFaces = movingFaces;
-  CRGA.FACE_STILL = ALONE.still;
+  CRGA.isPicture = isPicture;
+  CRGA.isSomebody = isSomebody;
+  CRGA.isAlive = isAlive;
   if (typeof module !== 'undefined' && module.exports) module.exports = CRGA;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

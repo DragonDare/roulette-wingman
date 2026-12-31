@@ -312,87 +312,20 @@
     if (face.autoExposure && face.localNormalize && best(faces) < STRONG_FACE) {
       await tryPass(() => localContrast(T, T.browser.fromPixels(canvas).toFloat(), dim ? top - lo : 255, w, h));
     }
-    noteMoves(video, faces, w, h);
+    if (faces.length) watchOf(video).look(ctx.getImageData(0, 0, w, h), faces, t0, dim ? 'dark' : scale >= 2 ? 'small' : 'good');
     const ms = performance.now() - t0;
     face.lastMs = ms;
     return { w, h, scale, dark: blackish && !faces.length, lowLight, brightness: Math.round(mean), ms, faces };
   };
 
-  // Several faces: do they all move, or is one of them a poster? Compared with a picture from up to a second ago
-  // (people hold still for a moment, too; only a poster still looks exactly the same then).
-  const earlier = document.createElement('canvas');
-  const ectx = earlier.getContext('2d', { willReadFrequently: true });
-  let earlierOf = null; // { video, at, movedAt }
-  const EARLIER_MS = 1000;
-  const ALL_STILL_MS = 1500;
-  // Whoever has moved within this time is no poster, even if they hold still just now. (Asking for a movement in every single
-  // picture let 9 of 14 pairs in split-screen videos pass as one woman.) Not for longer: a hand or her hair passing in
-  // front of a poster looks like a movement, too
-  const MOVED_MS = 1500;
-  let crowdSince = null; // when a second face was first seen beside this person
-  let movers = []; // { x, y, size, at, moved }: where a face has moved lately
-  const { FACE_STILL } = CRGA; // (decision.js)
+  // Somebody, or a picture on the wall? (motion.js: adds `who` to every face) One watch per video.
+  let watches = new WeakMap();
+  function watchOf(video) {
+    if (!watches.has(video)) watches.set(video, new CRGA.motion.Watch());
+    return watches.get(video);
+  }
   /** Somebody new is on screen. */
-  face.forget = () => {
-    earlierOf = crowdSince = null;
-    movers = [];
-  };
-  /**
-   * How far (in px) has what is in this part of the picture moved between two pictures? (Lucas-Kanade: the shift that explains
-   * the differences best.) Grain, more light, or a video that gets sharper change a poster as well, but don't move it.
-   */
-  function shift(was, now) {
-    const { width: w, height: h } = was;
-    const p = was.data;
-    const q = now.data;
-    const step = Math.max(1, Math.floor(w / 80)); // (a big face: not every pixel)
-    let xx = 0, xy = 0, yy = 0, xt = 0, yt = 0; // eslint-disable-line one-var
-    for (let y = 2; y < h - 2; y += step) {
-      for (let x = 2; x < w - 2; x += step) {
-        const i = 4 * (y * w + x) + 1; // (green: most of the brightness)
-        const gx = (p[i + 8] - p[i - 8] + q[i + 8] - q[i - 8]) / 8;
-        const gy = (p[i + 8 * w] - p[i - 8 * w] + q[i + 8 * w] - q[i - 8 * w]) / 8;
-        const t = q[i] - p[i];
-        xx += gx * gx;
-        xy += gx * gy;
-        yy += gy * gy;
-        xt += gx * t;
-        yt += gy * t;
-      }
-    }
-    const d = xx * yy - xy * xy;
-    return d > 1e-6 * xx * yy + 1 ? Math.hypot(yy * xt - xy * yt, xx * yt - xy * xt) / d : 0;
-  }
-  /** Adds to each face how far it has moved: `moved`, in px (missing: not known yet), and for how long there have been several: `watched`. */
-  function noteMoves(video, faces, w, h) {
-    if (faces.length < 2) return void (earlierOf = null);
-    const now = performance.now();
-    crowdSince ??= now;
-    for (const f of faces) f.watched = now - crowdSince;
-    const same = earlierOf && earlierOf.video === video && earlier.width === w && earlier.height === h;
-    if (same) {
-      for (const f of faces) {
-        const [x, y] = [Math.max(0, Math.round(f.x)), Math.max(0, Math.round(f.y))];
-        const [bw, bh] = [Math.min(w - x, Math.round(f.width)), Math.min(h - y, Math.round(f.height))];
-        if (bw < 8 || bh < 8) continue;
-        f.moved = shift(ectx.getImageData(x, y, bw, bh), ctx.getImageData(x, y, bw, bh));
-      }
-      movers = movers.filter((m) => now - m.at < MOVED_MS);
-      for (const f of faces) {
-        const [cx, cy, size] = [f.x + f.width / 2, f.y + f.height / 2, Math.min(f.width, f.height)];
-        const before = movers.filter((m) => Math.hypot(m.x - cx, m.y - cy) < 0.5 * Math.max(m.size, size));
-        if (f.moved >= FACE_STILL) movers.push({ x: cx, y: cy, size, at: now, moved: f.moved });
-        else if (f.moved != null && before.length) f.moved = Math.max(...before.map((m) => m.moved));
-      }
-      // (nobody moves at all: the video stands still, or it is a photo of several people. That says nothing about one of them)
-      if (faces.some((f) => f.moved >= FACE_STILL)) earlierOf.movedAt = now;
-      else if (now - earlierOf.movedAt > ALL_STILL_MS) for (const f of faces) delete f.moved;
-      if (now - earlierOf.at < EARLIER_MS) return;
-    }
-    if (!same) Object.assign(earlier, { width: w, height: h });
-    ectx.drawImage(canvas, 0, 0);
-    earlierOf = { video, at: now, movedAt: same ? earlierOf.movedAt : now };
-  }
+  face.forget = () => (watches = new WeakMap());
 
   const brighten = (T, x, lo, range, gamma) => smooth(T, x, range).sub(lo).div(range).clipByValue(0, 1).pow(gamma).mul(255);
 
@@ -446,8 +379,12 @@
       const young = pm.map(() => null);
       const tb = face.tiebreak;
       if (tb && tb.ready && tb.face) {
+        // (not about pictures on the wall, nor faces far behind the person: they don't count, and it takes 30-70 ms each)
+        const watch = watchOf(video);
+        const size = dets.map(({ box }) => (watch.at(box)?.alive === false ? 0 : Math.min(box.width, box.height)));
+        const least = 0.5 * Math.max(0, ...size);
         for (let i = 0; i < pm.length; i++) {
-          if (!tb.faceUnsure(pm[i])) continue;
+          if (!tb.faceUnsure(pm[i]) || !size[i] || size[i] < least) continue;
           const look = await tb.faceLook(video, GN.cropFor(boxes[i]));
           young[i] = look.young;
           if (face.ageOnly) continue; // (the double-check is turned off in the popup)

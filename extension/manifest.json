@@ -78,6 +78,7 @@
         "src/shared/echo.js",
         "src/shared/pictures.js",
         "src/shared/say.js",
+        "src/shared/motion.js",
         "src/content/media-finder.js",
         "src/content/gl-compile.js",
         "src/content/gender-net.js",
