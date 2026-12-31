@@ -73,6 +73,9 @@
     talkedBefore: 0, // for how long you had talked (all together) before they came
     saidOnceAt: -Infinity, // your skip word was heard once in a conversation: waiting for the second time
     askedYou: false, // you were called over because the site needs you (once, until somebody new comes)
+    asked: null, // diagnostics: that call, and what you have pressed since { c, at, pressed }
+    waited: null, // diagnostics: for so many s nobody was here before they came
+    calledAfter: null, // diagnostics: so many s after they came you were called over
     noPicture: false, // connected, but their video hasn't delivered a picture yet
     connectingAt: -Infinity, // when the site was last still connecting them (the Next button switched off, no picture)
     unwatched: false, // the filter was paused: who ended that chat is unknown
@@ -159,8 +162,9 @@
   // The last chats, for "Copy diagnostics": who ended each one, why, and what the models said about the
   // face in its last frames. Numbers only, no pictures. Kept in this browser (also after the page
   // is reloaded), so that a wrong skip can still be explained later.
-  const CHATS_KEPT = 200;
+  const CHATS_KEPT = 500;
   const CHATS_SHOWN = 60;
+  const OLDER_SHOWN = 80;
   let recentChats = [];
   let chatsTimer = null;
   const recentLoaded = chrome.storage.local.get('recentChats').then(
@@ -172,7 +176,8 @@
     const c = { at: Date.now(), s: Math.round((performance.now() - state.partnerSince) / 100) / 10, who };
     if (why) c.why = why;
     if (judge.femaleConfirmed) c.female = judge.femaleBy; // 'face' | 'voice' | 'you' (pressed Keep)
-    if (state.alerted) c.called = state.alerted === true ? 'yes' : state.alerted;
+    if (state.waited >= 1) c.waited = Math.round(state.waited * 10) / 10; // (s, before they came: nobody was here)
+    if (state.alerted) c.called = `${state.alerted === true ? 'yes' : state.alerted}${state.calledAfter != null ? `, after ${state.calledAfter} s` : ''}`;
     if (bodyNet && !bodyNet.ready) c.secondModel = 'not loaded';
     // per frame, per face: male % shown (face model / second model), size, how sure it is a face
     if (judge.history.length) c.faces = judge.history.slice(-6).map((h) => h.faces.map((f) => `${n(f.male)} (${n(f.net)}/${n(f.clip)}) ${f.px}px s${n(f.score)}${f.dim ? ' dim' : ''}`).join(' + '));
@@ -194,14 +199,13 @@
     clearTimeout(chatsTimer);
     chatsTimer = setTimeout(saveChats, 2000);
   }
-  /** Of the chats before the last ones only those worth a look: you ended it, a voice was heard, looked under age, or long. */
-  const worthALook = (c) => c.who === 'you' || c.voice || c.voiceHeld || c.needsYou || /under age/.test(c.why || '') || c.s >= 15;
   const saveChats = () => recentLoaded.then(() => chatsTimer && chrome.storage.local.set({ recentChats })).then(() => (chatsTimer = null)).catch(() => {});
   /** Your own clicks and keys on the site (ours are not "trusted" events, so they don't count). */
   function onYourInput(e) {
     if (!e.isTrusted || disposed) return;
     state.touchedAt = performance.now();
     const path = e.composedPath ? e.composedPath() : [e.target];
+    if (state.asked) notePressed(e, path);
     if (path.some((el) => el instanceof Element && el.hasAttribute('data-crga-ui'))) return; // our panel
     if (e.type === 'keydown') {
       // typing a message isn't skipping; Escape can be, also from the chat box
@@ -213,6 +217,13 @@
     const next = skipper.find();
     if (next && path.includes(next)) state.lastInput.next = performance.now();
     else if (path.some((el) => el instanceof Element && el.matches('button, [role="button"], a, input[type="button"], input[type="submit"]'))) state.lastInput.other = performance.now();
+  }
+  /** You were called because the site needs you: did it, and for what? (diagnostics; never what you type) */
+  function notePressed(e, path) {
+    const el = path.find((x) => x instanceof Element && x.matches('button, [role="button"], a, [data-crga-ui]'));
+    const what = e.type === 'keydown' ? (e.key.length > 1 ? e.key : 'a key') : !el ? 'the page' : el.hasAttribute('data-crga-ui') ? 'our panel' : nameOf(el).slice(0, 30);
+    const { pressed } = state.asked;
+    if (pressed.length < 6 && pressed[pressed.length - 1] !== what) pressed.push(what);
   }
   window.addEventListener('pointerdown', onYourInput, true);
   window.addEventListener('keydown', onYourInput, true);
@@ -247,7 +258,9 @@
     if (state.askedYou) return;
     state.askedYou = true;
     log('needs you:', why);
-    remember({ at: Date.now(), needsYou: why, next: skipper.describe(), buttons: visibleButtons().slice(0, 15) });
+    const c = { at: Date.now(), needsYou: why, next: skipper.describe(), says: siteSays(), buttons: visibleButtons() };
+    remember(c);
+    state.asked = { c, at: performance.now(), pressed: [] };
     if (alarm.active || settings.alertSite === false || (!settings.alertSound && !settings.alertFlash)) return;
     hud.hideEnded();
     alarm.start({ text, sound: settings.alertSound, flash: settings.alertFlash, gentle: true, site: true });
@@ -282,6 +295,7 @@
   function callYou(reason) {
     const maybe = /^maybe|^young/.test(reason);
     if (state.alerted === true || (maybe && state.alerted) || groupOnScreen() || !judge.alone()) return; // (a group is about to be skipped, also two women)
+    if (!state.alerted) state.calledAfter = Math.round((performance.now() - state.partnerSince) / 100) / 10;
     state.alerted = maybe ? 'maybe' : true;
     if (!settings.alertSound && !settings.alertFlash) return;
     log('alert:', reason);
@@ -691,6 +705,11 @@
       alarm.stop('gone');
       state.alerted = state.met = false;
       state.askedYou = false;
+      state.calledAfter = null;
+      const now = performance.now();
+      state.waited = state.nobodySince == null ? null : (now - state.nobodySince) / 1000;
+      if (state.asked) Object.assign(state.asked.c, { nextAfterS: Math.round((now - state.asked.at) / 1000), youPressed: state.asked.pressed }); // (nothing pressed: it went on by itself)
+      state.asked = null;
     }
     if (!sameChat) state.leaving = state.partnerKey || '';
     if (!sameChat) Object.assign(state, { talkedBefore: spotter.youTalkedMs, saidOnceAt: -Infinity });
@@ -1033,6 +1052,7 @@
         if (state.again) log('skipped, but still there');
         else {
           state.alerted = state.met = false;
+          state.waited = state.calledAfter = null;
           face.forget();
           state.talkedBefore = spotter.youTalkedMs;
           count(encounters.end());
@@ -1481,15 +1501,26 @@
     l.strangers = Math.max(l.strangers, state.remotes.length);
     l.faces = Math.max(l.faces, state.lastResult ? judge.usableFaces(state.lastResult.faces).length : 0);
   }
+  const oneLine = (text) => text.trim().replace(/\s+/g, ' ');
+  const nameOf = (el) => oneLine(el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || `<${el.tagName.toLowerCase()} class="${(el.getAttribute('class') || '').slice(0, 40)}">`).slice(0, 40);
   function visibleButtons() {
     return Array.from(document.querySelectorAll('button, [role="button"], a'))
       .filter((el) => !el.closest('[data-crga-ui]') && el.getBoundingClientRect().width > 0)
-      .map((el) => (el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || `<${el.tagName.toLowerCase()} class="${(el.getAttribute('class') || '').slice(0, 40)}">`).trim().replace(/\s+/g, ' ').slice(0, 40))
+      .map(nameOf)
       .slice(0, 40);
+  }
+  /** What the site itself says is going on: an open dialog, or a line like "Searching...". (Diagnostics; nothing else on the page is read) */
+  const STATUS = /^(searching|connecting|reconnecting|looking for|finding|waiting for|loading|no ?one|nobody|offline|error|paused|something went wrong)\b/i;
+  function siteSays() {
+    const shown = (sel) => Array.from(document.querySelectorAll(sel)).filter((el) => el.getBoundingClientRect().width > 0);
+    const dialogs = shown('[role="dialog"], [role="alertdialog"], [role="alert"], dialog[open]').map((el) => oneLine(el.innerText));
+    const lines = shown('div, span, p').filter((el) => !el.firstElementChild && STATUS.test(oneLine(el.textContent))).map((el) => oneLine(el.textContent));
+    return [...new Set([...dialogs, ...lines])].filter(Boolean).map((t) => t.slice(0, 120)).slice(0, 5);
   }
   const ago = (at) => {
     const s = Math.round((Date.now() - at) / 1000);
-    return s < 120 ? `${s} s` : s < 7200 ? `${Math.round(s / 60)} min` : `${Math.round(s / 3600)} h`;
+    const min = Math.round(s / 60);
+    return s < 120 ? `${s} s` : min < 120 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`; // (to the minute: "the woman just before I wrote to you")
   };
   function diagnostics() {
     const btn = skipper.find();
@@ -1550,7 +1581,7 @@
       clock: CRGA.clock ? CRGA.clock.helper : null, // who keeps time then (null: it was never hidden)
       pressLog: pressLog.slice(-10),
       recentChats: recentChats.slice(-CHATS_SHOWN).map(({ at, ...c }) => ({ ago: ago(at), ...c })),
-      olderChats: recentChats.slice(0, -CHATS_SHOWN).filter(worthALook).slice(-40).map(({ at, ...c }) => ({ ago: ago(at), ...c })),
+      olderChats: recentChats.slice(0, -CHATS_SHOWN).filter(CRGA.worthALook).slice(-OLDER_SHOWN).map(({ at, ...c }) => ({ ago: ago(at), ...c })),
       layouts: [...layouts.entries()].map(([page, l]) => ({ page, times: l.times, seconds: Math.round(l.seconds), strangersFound: l.strangers, mostFaces: l.faces })),
       webrtcTracksSeen: media.state.remoteIds.size,
       cameraTracksSeen: media.state.localIds.size,

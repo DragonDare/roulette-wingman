@@ -80,7 +80,20 @@
     return 'them';
   }
 
+  /**
+   * Which of the older chats "Copy diagnostics" still lists, i.e. which ones you may ask about later: you ended it, a
+   * voice was heard, the site needed you, *looks under age*, a long talk. And a man's looks as the reason although that
+   * may have been a mistake: there was a second face (her pictures, a friend), or the face looked like a woman's for a moment.
+   * @param c as noteChat in main.js writes them: faces ["99 (94/98) 71px s87 + 20 (47/25) 75px s86", ...], one text per look
+   */
+  function worthALook(c) {
+    if (c.who === 'you' || c.voice || c.voiceHeld || c.needsYou || /under age/.test(c.why || '') || c.s >= 15) return true;
+    if (c.who !== 'filter') return false;
+    return !!(c.crowd || c.pictures) || (c.faces || []).some((look) => look.split(' + ').length > 1 || parseInt(look, 10) < 50);
+  }
+
   CRGA.whoEnded = whoEnded;
+  CRGA.worthALook = worthALook;
   CRGA.EncounterTracker = EncounterTracker;
   if (typeof module !== 'undefined' && module.exports) module.exports = CRGA;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

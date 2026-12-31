@@ -39,7 +39,7 @@ Keep the `GenderFilter` folder where it is, and leave *Developer mode* on: Chrom
 - **Skip word and pause word** (optional): press **skip: teach** or **pause: teach** on the panel and say a word of your own three times, one you never say in a chat (*next please*, *bubblegum*). If you take something people say all the time, like *wait, what?*, you have to say it twice in a row when a woman is on screen, or once you're talking with someone. From then on, saying it skips or pauses, without your hands. You don't have to sit close. If it misses you, say it again right away. With headphones, or the stranger not too loud, it hears you best.
 - After every chat a label says who ended it: *Filter skipped them*, *You skipped them* or *They skipped you*. Being skipped by a woman hurts less in your own words: type them in the popup (*When she skips you, show*). A voice can say "She wasn't worth it" too, if you switch that on.
 - Everything can be switched on or off in the popup (the extension's icon).
-- **Something wrong?** Popup → **Copy diagnostics**, soon after it happened, and send the text to whoever gave you this. It is plain text: readings, settings and what the page's buttons and videos look like to the extension. No pictures, no sound.
+- **Something wrong?** Popup → **Copy diagnostics**, soon after it happened, and send the text to whoever gave you this. It is plain text: readings, settings, what the page's buttons, messages (like *Searching…*) and videos look like to the extension, and which buttons you pressed after it had called you because nobody came. No pictures, no sound, nothing you type.
 
 ## Updates
 

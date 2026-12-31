@@ -9,6 +9,13 @@ async function save(patch) {
   paint();
 }
 
+/** The text of "Copy diagnostics": valid JSON, but every chat (they are many) on one line of its own. */
+function asText(d) {
+  const rows = [];
+  const oneLineEach = (_key, v) => (Array.isArray(v) && v.some((x) => x && typeof x === 'object') ? v.map((x) => `\u0000${rows.push(JSON.stringify(x)) - 1}`) : v);
+  return JSON.stringify(d, oneLineEach, 1).replace(/"\\u0000(\d+)"/g, (_, i) => rows[i]);
+}
+
 function paint() {
   $('enabled').checked = settings.enabled;
   for (const b of $('strictness').querySelectorAll('button')) b.classList.toggle('on', b.dataset.v === settings.strictness);
@@ -165,7 +172,7 @@ async function init() {
   $('skipIdle').addEventListener('change', (e) => save({ skipIdleMs: parseInt(e.target.value, 10) }));
   $('copyDiag').addEventListener('click', async () => {
     const d = await send('crga-diagnostics');
-    const text = JSON.stringify(d || { error: 'no answer from the page: reload the Chatroulette tab' }, null, 1);
+    const text = asText(d || { error: 'no answer from the page: reload the Chatroulette tab' });
     try {
       await navigator.clipboard.writeText(text);
       $('copyDiag').textContent = 'Copied ✓';
