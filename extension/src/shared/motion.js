@@ -91,32 +91,47 @@
   function points({ w, h, d }, skip, only = null) {
     const size = w / CELLS;
     const rows = Math.max(1, Math.round(h / size));
-    const cells = Array.from({ length: CELLS * rows }, () => []);
+    const cells = CELLS * rows;
     const step = w > 200 && !only ? 2 : 1;
     const [x0, y0, x1, y1] = only ? [Math.max(2, Math.ceil(only[0])), Math.max(2, Math.ceil(only[1])), Math.min(w - 2, only[2]), Math.min(h - 2, only[3])] : [2, 2, w - 2, h - 2];
+    // (this runs over every point of the picture, several times a look: so first only where they are, and in which square)
+    if (edgeAt.length < w * h) [edgeAt, edgeIn, inOrder] = [new Int32Array(w * h), new Uint16Array(w * h), new Int32Array(w * h)];
+    const column = new Uint16Array(w);
+    for (let x = 0; x < w; x++) column[x] = Math.min(CELLS - 1, Math.floor(x / size));
+    const count = new Int32Array(cells + 1);
+    const open = new Uint8Array(w);
+    let n = 0;
     for (let y = y0; y < y1; y += step) {
-      const across = skip.filter((s) => y >= s[1] && y <= s[3]);
+      open.fill(1);
+      for (const r of skip) if (y >= r[1] && y <= r[3]) open.fill(0, Math.max(0, Math.ceil(r[0])), Math.max(0, Math.floor(r[2]) + 1));
       const row = Math.min(rows - 1, Math.floor(y / size)) * CELLS;
-      for (let x = x0; x < x1; x += step) {
-        if (across.length && across.some((s) => x >= s[0] && x <= s[2])) continue;
-        const i = y * w + x;
+      for (let x = x0, i = y * w + x0; x < x1; x += step, i += step) {
+        if (!open[x]) continue;
         const gx = (d[i + 1] - d[i - 1]) / 2;
         const gy = (d[i + w] - d[i - w]) / 2;
         if (gx * gx + gy * gy < EDGE * EDGE) continue;
-        cells[row + Math.min(CELLS - 1, Math.floor(x / size))].push(x, y, gx, gy);
+        const c = row + column[x];
+        edgeAt[n] = i;
+        edgeIn[n++] = c;
+        count[c + 1]++;
       }
     }
-    const out = [];
-    cells.forEach((l, c) => {
-      const n = l.length / 4;
-      const every = Math.max(1, n / PER_CELL);
-      for (let k = 0; k < n; k += every) {
-        const i = 4 * Math.floor(k);
-        out.push(l[i], l[i + 1], l[i + 2], l[i + 3], c);
+    // ... then square by square, and of each only some, evenly spread
+    for (let c = 0; c < cells; c++) count[c + 1] += count[c];
+    const next = count.slice();
+    for (let k = 0; k < n; k++) inOrder[next[edgeIn[k]]++] = edgeAt[k];
+    const list = [];
+    for (let c = 0; c < cells; c++) {
+      const many = count[c + 1] - count[c];
+      const every = Math.max(1, many / PER_CELL);
+      for (let k = 0; k < many; k += every) {
+        const i = inOrder[count[c] + Math.floor(k)];
+        list.push(i % w, Math.floor(i / w), (d[i + 1] - d[i - 1]) / 2, (d[i + w] - d[i - w]) / 2, c);
       }
-    });
-    return { list: out, cells: cells.length };
+    }
+    return { list, cells };
   }
+  let [edgeAt, edgeIn, inOrder] = [new Int32Array(0), new Uint16Array(0), new Int32Array(0)]; // (used again and again)
 
   /** Brightness between the points; NaN outside the picture. */
   function at({ w, h, d }, x, y) {
@@ -331,9 +346,10 @@
    * @param cam from camera(), or null: can't tell, but it stands on a desk
    * @param rough see roughness
    * @param early the first moments of a call: its picture is still getting sharper, and everything in it seems to move a little
-   * @param several there are more faces than this one: then it matters a lot who is a picture (alone, a man goes in either case)
+   * @param matters there are several faces, and one of them may be a woman's: then it matters a lot who is a picture. (A man alone,
+   *   or only men: they go in either case, and soon)
    */
-  const limit = (cam, { rough, early, dark, several }) => rough * ((early ? 0.3 : 0.2) + (cam ? moves(cam) * (dark ? 1.8 : 1) * ((several ? LAG : 0) + 0.3 * cam.rest + 0.03 * Math.max(0, cam.px - HELD)) : 0.2));
+  const limit = (cam, { rough, early, dark, matters }) => rough * ((early ? 0.3 : 0.2) + (cam ? moves(cam) * (dark ? 1.8 : 1) * ((matters ? LAG : 0) + 0.3 * cam.rest + 0.03 * Math.max(0, cam.px - HELD)) : 0.2));
   /**
    * A movement can be seen well if it changes so much more than what the video gets wrong anyway. A call doesn't bother to update
    * what hardly changes: the inside of a dark photo stays behind its own bright frame, by up to half a pixel, and more in the dark.
@@ -407,10 +423,31 @@
     const m = new Float64Array(10);
     const t = cam ? cam.t : null;
     for (let v = y0; v <= y1; v += step) {
+      const Y = (2 * v - A.h) / A.w;
       for (let u = x0; u <= x1; u += step) {
         const i = v * A.w + u;
-        const [dx, dy] = t ? shiftAt(t, A, u, v) : [0, 0];
-        const [b, bl, br, bu, bd] = t ? [at(B, u + dx, v + dy), at(B, u + dx - 1, v + dy), at(B, u + dx + 1, v + dy), at(B, u + dx, v + dy - 1), at(B, u + dx, v + dy + 1)] : [B.d[i], B.d[i - 1], B.d[i + 1], B.d[i - A.w], B.d[i + A.w]];
+        let b;
+        let bl;
+        let br;
+        let bu;
+        let bd;
+        if (t) {
+          const X = (2 * u) / A.w - 1; // (as shiftAt does it)
+          const edge = t[4] * X + t[5] * Y;
+          const p = u + (t[0] + t[2] * X - t[3] * Y + edge * X);
+          const q = v + (t[1] + t[3] * X + t[2] * Y + edge * Y);
+          b = at(B, p, q);
+          bl = at(B, p - 1, q);
+          br = at(B, p + 1, q);
+          bu = at(B, p, q - 1);
+          bd = at(B, p, q + 1);
+        } else {
+          b = B.d[i];
+          bl = B.d[i - 1];
+          br = B.d[i + 1];
+          bu = B.d[i - A.w];
+          bd = B.d[i + A.w];
+        }
         const gx = (A.d[i + 1] - A.d[i - 1] + br - bl) / 4;
         const gy = (A.d[i + A.w] - A.d[i - A.w] + bd - bu) / 4;
         const e = b - A.d[i];
@@ -470,6 +507,7 @@
       this.moves = 0; // ... in so many of them it has clearly moved by itself
       this.forGood = false;
       this.best = 0; // how sure the detector was at best that it is a face
+      this.maybeWoman = false;
       this.px = null; // how far, the last time
       this.cam = null; // and the camera
       this.rest = null; // ... and how well the room fits to that
@@ -502,6 +540,7 @@
   }
 
   const CLEAR = 0.6; // certainly a face
+  const A_MAN = 0.75; // ... and a man's
   const KEEP = 6; // pictures
   const OLD_MS = 950; // compared with one from up to so long ago: the longer, the more somebody has moved who sits still
   const OLDEST_MS = 2500;
@@ -545,6 +584,8 @@
         if (!t || found.includes(t)) this.tracks.push((t = new Track(now)));
         found.push(t);
         Object.assign(t, { x: f.x + f.width / 2, y: f.y + f.height / 2, size: Math.min(f.width, f.height), at: now, best: Math.max(t.best, f.score ?? 1) });
+        // (not clearly a man, in one look at least; or nobody has said)
+        if (!(f.gender === 'male' && f.prob >= A_MAN)) t.maybeWoman = true;
         f.who = t;
       }
       // (the same picture again says nothing about anybody, and is no use to compare with)
@@ -559,9 +600,10 @@
         const unsure = pic.height > pic.width && !(cam && cam.sure);
         const far = faces.map((f) => own(pic, was.pic, f, cam));
         const rough = roughness(dark, scale);
-        const several = this.tracks.filter((t) => now - t.at < BESIDE_MS).length > 1;
-        const most = limit(cam, { rough, early: now - this.since < EARLY_MS, dark, several });
-        const well = SEEN_WELL_STILL + (several ? (cam ? moves(cam) : 1) * (SEEN_WELL - SEEN_WELL_STILL) : 0);
+        const here = this.tracks.filter((t) => now - t.at < BESIDE_MS);
+        const matters = here.length > 1 && here.some((t) => t.maybeWoman);
+        const most = limit(cam, { rough, early: now - this.since < EARLY_MS, dark, matters });
+        const well = SEEN_WELL_STILL + (matters ? (cam ? moves(cam) : 1) * (SEEN_WELL - SEEN_WELL_STILL) : 0);
         const says = faces.map((f, i) => {
           const o = far[i];
           if (o) Object.assign(f.who, { px: o.px, cam: cam ? cam.px : null, rest: cam ? cam.rest : null, way: [...f.who.way, o.px].slice(-7) });

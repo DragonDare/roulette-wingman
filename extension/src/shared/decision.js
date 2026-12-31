@@ -358,7 +358,11 @@
         // (of the clear faces, if there are any: not a child's photo on the wall, or a pattern that only looks a little like a face)
         const here = l.faces.filter((f) => isSomebody(f, now));
         const clear = here.filter((f) => (f.score ?? 1) >= ALONE.minScore);
-        const young = (clear.length ? clear : here).map((f) => f.young).filter((y) => y != null);
+        const who = clear.length ? clear : here;
+        // A photo may not be known as one yet. Beside somebody who has moved by themselves it doesn't count then, and as long as nobody
+        // has, only the biggest face does. (Photos on her wall made a woman "look under age", as soon as they had been there for a second)
+        const alive = who.filter(isAlive);
+        const young = (alive.length ? alive : who.length ? [who.reduce((a, f) => (sizeOf(f) > sizeOf(a) ? f : a))] : []).map((f) => f.young).filter((y) => y != null);
         return young.length ? Math.max(...young) : null;
       };
       while (this.looks.length > LOOKS) if (ages(this.looks.shift()) != null) this.agesBefore++;
