@@ -119,10 +119,14 @@
    * a man on the real site, because the most male face in the whole video counted, whoever it was.
    */
   const isPicture = (f) => (f.who ? f.who.alive === false : f.moved < ALONE.still);
-  /** Not known yet (the first look, or the video stands still). Only for so long: then it counts as somebody. */
+  /**
+   * Not known yet (the first look, or the video stands still). Only for so long: then it counts as somebody. A second longer if
+   * all that is known so far speaks for a picture (the poster of a man in a room into which she comes a moment later).
+   */
   const UNKNOWN_MS = 1000;
+  const UNKNOWN_PICTURE_MS = 2000;
   const STILL_MS = 2000;
-  const isUnknown = (f, now) => !!f.who && f.who.alive === null && now - f.who.since < UNKNOWN_MS;
+  const isUnknown = (f, now) => !!f.who && f.who.alive === null && now - f.who.since < (f.who.sum < 0 ? UNKNOWN_PICTURE_MS : UNKNOWN_MS);
   const isSomebody = (f, now) => !isPicture(f) && !isUnknown(f, now);
   /** Has moved by themselves: certainly not a picture. (It takes that to be a second person: the poster beside a woman who lay in bed with her phone, and moved no more than the wall, made "two people".) */
   const isAlive = (f) => (f.who ? f.who.alive === true : !(f.moved < ALONE.still));
@@ -133,8 +137,14 @@
     const main = alive.reduce((a, f) => (!a || (f.who?.moves ?? 0) > (a.who?.moves ?? 0) ? f : a), null);
     return alive.filter((f) => f === main || !f.who || f.who.certain);
   };
-  /** Two videos in one, with a straight line between them (main.js, twoInOne): that says a lot by itself, a faint face will do. */
-  const movingFaces = (faces) => faces.filter(isAlive);
+  /**
+   * Two videos in one, with a straight line between them (main.js, twoInOne): that says a lot by itself, a faint face will do. But the
+   * edge of a picture on the wall is such a line as well: so one of them must be somebody for sure.
+   */
+  const movingFaces = (faces) => {
+    const alive = faces.filter(isAlive);
+    return alive.some((f) => !f.who || f.who.certain) ? alive : [];
+  };
   /** ... and which may be? All but a picture: it stands still while somebody else moves, for longer than people do (watched: ms). */
   const maybeFaces = (faces) =>
     faces.some((f) => (f.who ? f.who.alive === true : f.moved >= ALONE.still)) ? faces.filter((f) => !(isPicture(f) && !((f.who ? f.who.at - f.who.since : f.watched) < ALONE.posterMs))) : faces;
@@ -359,7 +369,8 @@
       this.lookedMs = now - this.firstFrameAt;
       if (usable.length > 1) {
         const n = this.people[this.people.length - 1];
-        const way = (w) => (w && w.px != null ? ` moved ${w.px.toFixed(2)}${w.cam == null ? '' : ` (camera ${w.cam.toFixed(1)})`}${w.alive === false ? ' picture' : ''}` : '');
+        // (moved: px, beyond what the camera has. The room fits to that within "±". Then: how much speaks for a person, or against it)
+        const way = (w) => (w && w.px != null ? ` moved ${w.px.toFixed(2)}${w.cam == null ? '' : ` (camera ${w.cam.toFixed(1)}${w.rest ? ` ±${w.rest.toFixed(1)}` : ''})`}${w.sum == null ? '' : ` ${w.sum < 0 ? '' : '+'}${w.sum.toFixed(1)}`}${w.alive === false ? ' picture' : ''}` : '');
         this.crowd = [...this.crowd, `${n}: ${usable.map((f) => `${Math.round(f.width)}px s${Math.round(100 * f.score)}${way(f.who)} @${Math.round(f.x ?? 0)},${Math.round(f.y ?? 0)}`).join(' + ')}`].slice(-8);
       }
       if (this.s.onlyAlone !== false && !this.keptByUser) {
@@ -465,10 +476,12 @@
         if (!here.length) continue;
         const main = here.reduce((a, f) => (sizeOf(f) > sizeOf(a) ? f : a));
         if (isUnknown(main, now)) continue;
-        // A man and a woman, and it can't be told who of them is alive (in the dark, in bed with the phone): she may be. Unless
-        // he moves far more than she does
+        // This one may still be a picture, and there is somebody else, or was a moment ago (a face isn't found in every look): a bigger
+        // face (hers? she may sit so still that she seems to be the picture), or a woman's, not much smaller. Then nobody is judged
+        // instead of her: only somebody who certainly is no picture, or moves far more than she does
         const more = (a, b) => a.usual >= 0.3 && b.usual != null && a.usual >= 3 * b.usual;
-        if (main.who && !main.who.alive && maleScore(main) >= 0.5 && here.some((f) => sizeOf(f) >= ALONE.minRatio * sizeOf(main) && maleScore(f) < 0.5 && !more(main.who, f.who))) continue;
+        const her = (f) => f.video === v && f.who !== main.who && (sizeOf(f) > 1.1 * sizeOf(main) || (maleScore(main) >= 0.5 && maleScore(f) < 0.5 && sizeOf(f) >= ALONE.minRatio * sizeOf(main))) && !more(main.who, f.who);
+        if (main.who && !main.who.certain && this.looks.some((l) => Math.abs(l.now - look.now) <= 3000 && l.faces.some(her))) continue;
         // (their own face wasn't found this time, only a small one somewhere behind them)
         if (main.who && sizeOf(main) < ALONE.minRatio * this.biggest(v, look.now)) continue;
         who.push(main);

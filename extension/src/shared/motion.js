@@ -7,7 +7,7 @@
  *   watch.look(imageData, faces, performance.now());   each look: adds `who` to every face
  *   faces[0].who.alive                                 true: somebody, false: a picture, null: not known yet
  *
- * Phones are held in the hand: without the camera's part, everything on the wall "moves" by 1-10 px between two looks.
+ * Phones are held in the hand: without the camera's part, everything on the wall "moves" by 1-40 px between two looks.
  * Pure arithmetic on numbers, no DOM: unit-tested from Node.
  */
 (function (root) {
@@ -48,6 +48,17 @@
     return { width, height, levels };
   }
 
+  /**
+   * How far does the picture move at this point (in points of picture A)? t: [to the side, up or down, nearer, turned, and how much
+   * more at the edges: when a phone is turned, its lens moves them up to 40 % further than the middle].
+   */
+  const shiftAt = (t, A, x, y) => {
+    const X = (2 * x) / A.w - 1;
+    const Y = (2 * y - A.h) / A.w;
+    const edge = t[4] * X + t[5] * Y;
+    return [t[0] + t[2] * X - t[3] * Y + edge * X, t[1] + t[3] * X + t[2] * Y + edge * Y];
+  };
+
   /** Solves the n equations a x = b (a: symmetric, row by row; both are used up). null: they don't say enough. */
   function solve(a, b, n) {
     for (let c = 0; c < n; c++) {
@@ -76,16 +87,17 @@
   const EDGE = 2.5; // so much brighter from one point to the next: something to go by
   const NEAR = [[2, 1.5, 1, 0.7, 0.5], [1.5, 1, 0.7, 0.5], [2, 1.5, 1, 0.7], [2, 1.5, 1.2, 1]]; // (points, per size of the picture; one try after the other)
 
-  /** Points with an edge, spread over the picture, but not in `skip` ([x0, y0, x1, y1] in points of this level). -> [x, y, gx, gy, cell, ...] */
-  function points({ w, h, d }, skip) {
+  /** Points with an edge, spread over the picture (or `only` this part), but not in `skip` ([x0, y0, x1, y1] in points of this level). -> [x, y, gx, gy, cell, ...] */
+  function points({ w, h, d }, skip, only = null) {
     const size = w / CELLS;
     const rows = Math.max(1, Math.round(h / size));
     const cells = Array.from({ length: CELLS * rows }, () => []);
-    const step = w > 200 ? 2 : 1;
-    for (let y = 2; y < h - 2; y += step) {
+    const step = w > 200 && !only ? 2 : 1;
+    const [x0, y0, x1, y1] = only ? [Math.max(2, Math.ceil(only[0])), Math.max(2, Math.ceil(only[1])), Math.min(w - 2, only[2]), Math.min(h - 2, only[3])] : [2, 2, w - 2, h - 2];
+    for (let y = y0; y < y1; y += step) {
       const across = skip.filter((s) => y >= s[1] && y <= s[3]);
       const row = Math.min(rows - 1, Math.floor(y / size)) * CELLS;
-      for (let x = 2; x < w - 2; x += step) {
+      for (let x = x0; x < x1; x += step) {
         if (across.length && across.some((s) => x >= s[0] && x <= s[2])) continue;
         const i = y * w + x;
         const gx = (d[i + 1] - d[i - 1]) / 2;
@@ -117,44 +129,47 @@
     return (d[i] * (1 - a) + d[i + 1] * a) * (1 - b) + (d[i + w] * (1 - a) + d[i + w + 1] * a) * b;
   }
 
+  const HELD = 0.5; // px: the camera moves
+  const DEPTH = 0.12; // so much more than the wall may a picture move that hangs or stands a little in front of it
+  const boxOf = (f, m) => [f.x - m * f.width, f.y - m * f.height, f.x + (1 + m) * f.width, f.y + (1 + m) * f.height];
+  const within = (rects, x, y) => rects.some((r) => x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3]);
   /**
-   * How has the camera moved? What most squares of the picture agree on: to the side, up or down, turned, nearer. (What moves
-   * differently, like people, is outvoted. The faces themselves are left out, and of `person` also the hair and the body.)
-   * @param faces [{ x, y, width, height }]  @param person the one of them who is most likely alive (the biggest)
-   * @returns { t: [tx, ty, zoom, turn], px: how far (at the edge of the picture), agree: share of the squares that moved like
-   *   that, squares: how many of them there are to go by, sure: squares away from every face moved like that, rest: how well
-   *   those fit (px; three of four of them better) } or null: can't tell
-   * In front of a bare wall there is nothing else that moves than people: then "the camera" may be somebody's hair and
-   * shoulders, or a picture and its frame. (Not `sure`: see Watch.) If more of what is away from the faces stands still, or
-   * one of the faces does, so does the camera.
+   * The way the picture went, as a whole: to the side, up or down, turned, nearer. (What moves differently is outvoted.)
+   * @param skip parts that are left out, [x0, y0, x1, y1] in px
+   * @param only this part, which has gone about so far (from)
+   * @returns see shiftAt (in points of the largest level; at half the picture's width from the middle) or null: can't tell
    */
-  function camera(now, was, faces = [], person = null) {
-    let t = [0, 0, 0, 0]; // in points of the current size; zoom and turn: at half the picture's width from the middle
-    let last = null;
-    for (let l = 3; l >= 0; l--) {
+  function follow(now, was, skip, { only = null, from = null } = {}) {
+    let t = from ? [-from[0] / 4, -from[1] / 4, 0, 0, 0, 0] : [0, 0, 0, 0, 0, 0];
+    const j = new Float64Array(7);
+    const LIGHT = 6; // (the last unknown: a lamp goes on, the camera adjusts. Not a movement)
+    for (let l = from ? 1 : 3; l >= 0; l--) {
       const A = now.levels[l];
       const B = was.levels[l];
       const k = 2 << l;
-      const skip = faces.map((f) => (f === person ? [f.x - 0.5 * f.width, f.y - 0.5 * f.height, f.x + 1.5 * f.width, now.height] : [f.x - 0.1 * f.width, f.y - 0.1 * f.height, f.x + 1.1 * f.width, f.y + 1.1 * f.height]).map((v) => v / k));
-      const { list, cells } = points(A, skip);
+      const { list } = points(A, skip.map((r) => r.map((v) => v / k)), only && only.map((v) => v / k));
       const n = list.length / 5;
-      if (n < 60) return null;
+      if (n < (only ? 40 : 60)) return null;
       const cx = A.w / 2;
       const cy = A.h / 2;
       const s = A.w / 2;
-      let light = 0; // (a lamp goes on, the camera adjusts: not a movement)
+      let light = 0;
       for (const near of NEAR[l]) {
-        const a = new Float64Array(25);
-        const b = new Float64Array(5);
+        const a = new Float64Array(49);
+        const b = new Float64Array(7);
         let inside = 0;
         for (let i = 0; i < 5 * n; i += 5) {
           const x = list[i];
           const y = list[i + 1];
           const X = (x - cx) / s;
           const Y = (y - cy) / s;
-          const u = x + t[0] + t[2] * X - t[3] * Y;
-          const v = y + t[1] + t[3] * X + t[2] * Y;
-          const [left, right, up, down] = [at(B, u - 1, v), at(B, u + 1, v), at(B, u, v - 1), at(B, u, v + 1)];
+          const edge = t[4] * X + t[5] * Y; // (as shiftAt does it)
+          const u = x + t[0] + t[2] * X - t[3] * Y + edge * X;
+          const v = y + t[1] + t[3] * X + t[2] * Y + edge * Y;
+          const left = at(B, u - 1, v);
+          const right = at(B, u + 1, v);
+          const up = at(B, u, v - 1);
+          const down = at(B, u, v + 1);
           if (!(left + right + up + down < Infinity)) continue; // (outside)
           inside++;
           const e = (left + right + up + down) / 4 - (A.d[y * A.w + x - 1] + A.d[y * A.w + x + 1] + A.d[(y - 1) * A.w + x] + A.d[(y + 1) * A.w + x]) / 4 - light;
@@ -162,88 +177,188 @@
           const gy = (list[i + 3] + (down - up) / 2) / 2;
           // (what is off by more than `near` points has less and less of a say)
           const g = 1 / (1 + (e * e) / (near * near * (gx * gx + gy * gy) + 4)) ** 2;
-          const j = [gx, gy, gx * X + gy * Y, gy * X - gx * Y, -1];
-          for (let p = 0; p < 5; p++) {
-            for (let q = p; q < 5; q++) a[5 * p + q] += g * j[p] * j[q];
-            b[p] -= g * j[p] * e;
+          const out = gx * X + gy * Y;
+          j[0] = gx;
+          j[1] = gy;
+          j[2] = out;
+          j[3] = gy * X - gx * Y;
+          j[4] = out * X;
+          j[5] = out * Y;
+          j[6] = -1;
+          for (let p = 0; p < 7; p++) {
+            const w = g * j[p];
+            for (let q = p; q < 7; q++) a[7 * p + q] += w * j[q];
+            b[p] -= w * e;
           }
         }
         if (inside < 0.5 * n) return null;
-        for (let p = 0; p < 5; p++) {
-          a[6 * p] *= 1.0005;
-          for (let q = 0; q < p; q++) a[5 * p + q] = a[5 * q + p];
+        for (let p = 0; p < 7; p++) {
+          a[8 * p] *= 1.0005;
+          for (let q = 0; q < p; q++) a[7 * p + q] = a[7 * q + p];
         }
-        const step = solve(a, b, 5);
+        // (the edges: as a usual lens does it, unless the picture clearly says something else)
+        const usual = ((0.64 * A.w) / Math.max(A.w, A.h)) ** 2;
+        for (const p of [4, 5]) {
+          const firm = 0.01 * a[8 * (p - 4)];
+          a[8 * p] += firm;
+          b[p] += firm * (usual * t[p - 4] - t[p]);
+        }
+        const step = solve(a, b, 7);
         if (!step) return null;
-        for (let p = 0; p < 4; p++) t[p] += step[p];
-        light += step[4];
+        for (let p = 0; p < LIGHT; p++) t[p] += step[p];
+        light += step[LIGHT];
         if (Math.max(...t.map(Math.abs)) > 0.4 * s) return null; // (lost)
       }
-      last = { A, B, list, n, cells };
       if (l) t = t.map((v) => 2 * v);
     }
-    // which squares went that way, and which have not moved at all?
-    const { A, B, list, n, cells } = last;
-    // (hair, a frame; shoulders)
-    const around = faces.flatMap((f) => [[f.x - 0.8 * f.width, f.y - 0.8 * f.height, f.x + 1.8 * f.width, f.y + 1.3 * f.height], [f.x - 1.4 * f.width, f.y + f.height, f.x + 2.4 * f.width, f.y + 3.5 * f.height]]).map((r) => r.map((v) => v / 2));
-    const sums = Array.from({ length: cells }, () => ({ with: new Float64Array(10), without: new Float64Array(10), way: 0, near: 0 }));
-    for (let i = 0; i < 5 * n; i += 5) {
-      const x = list[i];
-      const y = list[i + 1];
-      const [dx, dy] = shiftAt(t, A, x, y);
-      const e = at(B, x + dx, y + dy) - A.d[y * A.w + x];
-      if (e !== e) continue; // eslint-disable-line no-self-compare
-      const m = sums[list[i + 4]];
-      add(m.with, list[i + 2], list[i + 3], e);
-      add(m.without, list[i + 2], list[i + 3], B.d[y * A.w + x] - A.d[y * A.w + x]);
-      m.way += 2 * Math.hypot(dx, dy);
-      if (around.some((r) => x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3])) m.near++;
-    }
-    const px = 2 * (Math.hypot(t[0], t[1]) + Math.hypot(t[2], t[3]));
-    let [squares, agree, far, still] = [0, 0, 0, 0];
-    const off = [];
-    for (const m of sums) {
-      const k = m.with[8];
-      if (k < 10) continue;
-      squares++;
-      const away = m.near < 0.5 * k;
-      const o = 2 * shiftOf(m.with);
-      if (away) off.push(o);
-      if (o < 0.2 + 0.2 * Math.max(0, px - HELD)) {
-        agree++;
-        if (away) far++;
-      }
-      if (away && m.way / k > 0.4 && 2 * shiftOf(m.without) < 0.15) still++;
-    }
-    if (squares < 6) return null;
-    if (px >= HELD) {
-      const stands = (f) => {
-        const o = own(now, was, f);
-        const [dx, dy] = shiftAt(t, A, (f.x + f.width / 2) / 2, (f.y + f.height / 2) / 2);
-        return !!o && !o.plain && o.px < 0.15 && o.err < 0.1 && 2 * Math.hypot(dx, dy) > 0.5;
-      };
-      if (still > far || faces.some(stands)) return { t: [0, 0, 0, 0], px: 0, agree: 1, squares, sure: true, rest: 0 };
-    }
-    off.sort((a, b) => a - b);
-    return { t, px, agree: agree / squares, squares, sure: px < HELD || far >= 3, rest: off.length ? off[Math.floor(0.75 * (off.length - 1))] : 0 };
+    return t;
   }
 
-  const HELD = 0.5; // px: the camera moves
   /**
-   * So far (px) may a picture on the wall seem to move by itself while the camera moves. The room says how exact all this is:
-   * nothing in it moves, and still it doesn't fit to the last tenth of a pixel, because it has depth, or the video is small or
-   * dark. Recorded rooms, looks in a good / small / dark video: pictures get above `most` in 0 / 0 / 1 of 100, people in 91 / 80 / 65.
+   * The points of this picture that aren't on a face, and which of them are close to one (hair, a frame), or below one of the
+   * `people` (shoulders, clothes).
    */
-  const limits = (cam, dark) => {
-    if (!cam || cam.px < HELD) return { most: 0.2, least: 0.2 };
-    const way = cam.px - HELD;
-    return { most: 0.2 + (dark ? 2 : 1) * (2 * cam.rest + 0.06 * way), least: 0.2 + 0.5 * cam.rest + 0.03 * way };
-  };
+  function outside(now, faces, people) {
+    const A = now.levels[0];
+    const { list, cells } = points(A, faces.map((f) => boxOf(f, 0.1).map((v) => v / 2)));
+    const around = [...faces.map((f) => [f.x - 0.8 * f.width, f.y - 0.8 * f.height, f.x + 1.8 * f.width, f.y + 1.3 * f.height]), ...people.map((f) => [f.x - 1.4 * f.width, f.y + f.height, f.x + 2.4 * f.width, now.height])].map((r) => r.map((v) => v / 2));
+    const near = new Uint8Array(list.length / 5);
+    for (let i = 0; i < near.length; i++) near[i] = within(around, list[5 * i], list[5 * i + 1]) ? 1 : 0;
+    return { list, cells, near };
+  }
 
-  const shiftAt = (t, A, x, y) => {
-    const [X, Y] = [(2 * x) / A.w - 1, (2 * y - A.h) / A.w];
-    return [t[0] + t[2] * X - t[3] * Y, t[1] + t[3] * X + t[2] * Y];
-  };
+  /** ... of `only` this part of it. */
+  function part(now, only, skip) {
+    const { list, cells } = points(now.levels[0], skip.map((r) => r.map((v) => v / 2)), only.map((v) => v / 2));
+    return { list, cells, near: new Uint8Array(list.length / 5) };
+  }
+
+  /**
+   * Did the squares of the picture go that way (t; null: they stood still)?
+   * @returns { px: how far that is (at the edge of the picture), away: squares away from every face, far: those of them that went
+   *   that way, rest: how well they fit (px; three of four of them better), surely: the same without what may be a measuring error,
+   *   near, agree: as away and far, for the squares close to a face, grain: how much the brightness flickers (squared) }
+   */
+  function check(now, was, t, { list, cells, near }) {
+    const [A, B] = [now.levels[0], was.levels[0]];
+    const sums = Array.from({ length: cells }, () => [new Float64Array(10), new Float64Array(10)]);
+    for (let i = 0, k = 0; i < list.length; i += 5, k++) {
+      const x = list[i];
+      const y = list[i + 1];
+      let e;
+      if (t) {
+        const [dx, dy] = shiftAt(t, A, x, y);
+        e = at(B, x + dx, y + dy) - A.d[y * A.w + x];
+        if (e !== e) continue; // eslint-disable-line no-self-compare
+      } else e = B.d[y * A.w + x] - A.d[y * A.w + x];
+      add(sums[list[i + 4]][near[k]], list[i + 2], list[i + 3], e);
+    }
+    const px = t ? 2 * (Math.hypot(t[0], t[1]) + Math.hypot(t[2], t[3])) : 0;
+    const c = { t: t || [0, 0, 0, 0, 0, 0], px, away: 0, far: 0, near: 0, agree: 0, rest: 0, grain: 0 };
+    const off = [];
+    const surely = [];
+    const grain = [];
+    for (const m of sums) {
+      for (const close of [0, 1]) {
+        if (m[close][8] < 10) continue;
+        const s = shiftOf(m[close]);
+        const o = 2 * Math.hypot(s.dx, s.dy);
+        grain.push(s.rest);
+        const ok = o < 0.2 + 0.1 * Math.max(0, px - HELD);
+        if (close) c.near++, (c.agree += ok);
+        else c.away++, (c.far += ok), off.push(o), surely.push(Math.max(0, o - s.err));
+      }
+    }
+    off.sort((a, b) => a - b);
+    if (off.length) c.rest = off[Math.floor(0.75 * (off.length - 1))];
+    if (off.length) c.surely = surely.sort((a, b) => a - b)[Math.floor(0.75 * (off.length - 1))];
+    if (grain.length) c.grain = grain.sort((a, b) => a - b)[Math.floor(0.5 * (grain.length - 1))];
+    return c;
+  }
+
+  const SQUARES = 4; // so many of the room, away from every face, at least, to be sure
+  /**
+   * How has the camera moved? What most of the picture away from all faces agrees on: not at all, or like this. (People move
+   * differently, and two of them can fill half of the picture: first everybody is left out, with hair and body. Only if there
+   * isn't enough left, one after the other: the others may be posters, and move with the wall.)
+   * @returns { t, px: how far (at the edge of the picture), sure: the room says so, rest: how well it fits (px) } or null: can't tell
+   * In front of a bare wall there is nothing else that moves than people: then "the camera" may be somebody's hair and
+   * shoulders, or a picture and its frame. (Not `sure`: see Watch.)
+   */
+  function camera(now, was, faces = []) {
+    // (two of them may be people: the biggest ones that aren't known as pictures)
+    const big = [...faces].sort((a, b) => (a.who?.alive === false) - (b.who?.alive === false) || b.width - a.width).slice(0, 2);
+    const room = outside(now, faces, big);
+    now.grain = 0;
+    const good = (c) => c.away >= SQUARES && c.far >= 0.6 * c.away;
+    const still = check(now, was, null, room);
+    now.grain = still.grain;
+    if (good(still) && still.rest < 0.12) return { ...still, sure: true };
+    // (one of the faces hasn't moved at all, nor has what is around it: a picture and the wall. Then the camera hasn't, either)
+    const stands = (f) => {
+      const o = own(now, was, f);
+      if (!o || o.plain || o.px >= 0.15 || o.err >= 0.1) return false;
+      const wall = [f.x - 0.8 * f.width, f.y - 0.8 * f.height, f.x + 1.8 * f.width, f.y + 1.3 * f.height];
+      const c = check(now, was, null, part(now, wall, [boxOf(f, 0.1)]));
+      return c.away >= 3 && c.far >= 0.6 * c.away;
+    };
+    if (still.away < SQUARES) return faces.some(stands) ? { ...still, sure: true } : null;
+    const far = (t, f) => 2 * Math.hypot(...shiftAt(t, now.levels[0], (f.x + f.width / 2) / 2, (f.y + f.height / 2) / 2));
+    let best = null;
+    for (const out of big.length > 1 ? [big, [big[0]], [big[1]]] : [big]) {
+      const t = follow(now, was, faces.map((f) => (out.includes(f) ? [f.x - 0.5 * f.width, f.y - 0.5 * f.height, f.x + 1.5 * f.width, now.height] : boxOf(f, 0.1))));
+      if (!t) continue;
+      const c = check(now, was, t, room);
+      if (good(c)) return { ...(good(still) && still.rest <= c.rest ? still : c), sure: true };
+      if (!best || c.far + c.agree > best.far + best.agree) best = c;
+    }
+    if (good(still)) return { ...still, sure: true };
+    if (!best) return null;
+    if (best.px >= HELD && faces.some((f) => stands(f) && far(best.t, f) > 0.5)) return { ...still, sure: true };
+    if (best.far + best.agree < 0.5 * (best.away + best.near) || best.away + best.near < 6) return null;
+    return { ...best, sure: best.px < HELD };
+  }
+
+  /** Does the camera move? 0: no, 1: yes, and a little in between (0.5 px may be nothing but a call that is getting sharper). */
+  const moves = (cam) => Math.max(0, Math.min(1, (cam.px - 0.3) / 1.2));
+  /** All errors are larger in the dark, and when a small video is enlarged. */
+  const roughness = (dark, scale) => (dark ? 1.4 : 1) * (scale > 1 ? 0.6 + 0.4 * scale : 1);
+  const EARLY_MS = 1500;
+  const LAG = 0.5; // while the camera moves, parts of a video call are updated late (see SEEN_WELL), in the dark even later
+  /**
+   * So far (px) a picture on the wall may seem to move by itself, because all this is not exact: 98 of 100 looks at one are below,
+   * 9 of 10 looks at people above (test/sim/rooms.mjs).
+   * @param cam from camera(), or null: can't tell, but it stands on a desk
+   * @param rough see roughness
+   * @param early the first moments of a call: its picture is still getting sharper, and everything in it seems to move a little
+   * @param several there are more faces than this one: then it matters a lot who is a picture (alone, a man goes in either case)
+   */
+  const limit = (cam, { rough, early, dark, several }) => rough * ((early ? 0.3 : 0.2) + (cam ? moves(cam) * (dark ? 1.8 : 1) * ((several ? LAG : 0) + 0.3 * cam.rest + 0.03 * Math.max(0, cam.px - HELD)) : 0.2));
+  /**
+   * A movement can be seen well if it changes so much more than what the video gets wrong anyway. A call doesn't bother to update
+   * what hardly changes: the inside of a dark photo stays behind its own bright frame, by up to half a pixel, and more in the dark.
+   * (With a camera that stands still there is nothing to update, and very little is wrong.)
+   */
+  const SEEN_WELL = 2;
+  const SEEN_WELL_STILL = 0.3;
+
+  /**
+   * How much does one look speak for somebody (above 0) or for a picture (below 0)? [z, that much]; z: how far it has moved, in
+   * limits, and how well that can be seen. In recorded rooms the odds are twice as clear (their logarithm); the real world has
+   * more surprises.
+   */
+  const MOVED = [[0.1, -1.5], [0.2, -1.2], [0.35, -0.5], [0.5, 0], [0.7, 0.5], [1, 1.3], [1.4, 1.8], [2, 2.2]];
+  /** The same for how badly somebody and what is around them fit to one stiff movement (see stiff). */
+  const STIFF = [[0.3, -1.2], [0.5, -0.7], [0.8, 0], [1.2, 0.2], [1.8, 0.6], [3, 0.9]];
+  function speaks(z, table) {
+    if (z <= table[0][0]) return table[0][1];
+    for (let i = 1; i < table.length; i++) {
+      const [a, b] = [table[i - 1], table[i]];
+      if (z < b[0]) return a[1] + ((b[1] - a[1]) * Math.log(z / a[0])) / Math.log(b[0] / a[0]);
+    }
+    return table[table.length - 1][1];
+  }
+
   // sums for one part of the picture: xx xy yy, x y (for a change of the light), xe ye e, n, ee
   function add(m, gx, gy, e) {
     m[0] += gx * gx;
@@ -259,28 +374,30 @@
   }
   /**
    * How far has it moved, in points? (Lucas-Kanade: the shift that explains the differences best, and a change of the light)
-   * all: { far, err: how exactly that is known, plain: too little to see in all the grain }
+   * @returns { dx, dy, err: how exactly that is known, edges: how much there is to go by, differs: how different the two pictures
+   *   are, rest: ... and still are after that shift (brightness, squared) }
    */
-  function shiftOf(m, all = false) {
+  function shiftOf(m) {
     const n = m[8];
     const [xx, xy, yy] = [m[0] - (m[3] * m[3]) / n, m[1] - (m[3] * m[4]) / n, m[2] - (m[4] * m[4]) / n];
     const [xe, ye] = [m[5] - (m[3] * m[7]) / n, m[6] - (m[4] * m[7]) / n];
     const more = 0.02 * (xx + yy) + 1e-3 * n; // (edges in one direction only: nothing is known about the other one)
     const [p, r] = [xx + more, yy + more];
     const det = p * r - xy * xy;
-    if (!(det > 0)) return all ? { far: 0, err: Infinity, plain: true } : 0;
+    if (!(det > 0)) return { dx: 0, dy: 0, err: Infinity, edges: 0, differs: 0, rest: Infinity };
     const dx = (r * xe - xy * ye) / det;
     const dy = (p * ye - xy * xe) / det;
-    if (!all) return Math.hypot(dx, dy);
     const rest = Math.max(0, m[9] - (m[7] * m[7]) / n - (dx * xe + dy * ye)) / n; // what the shift doesn't explain
     const least = (p + r - Math.sqrt((p - r) ** 2 + 4 * xy * xy)) / 2;
-    return { far: Math.hypot(dx, dy), err: 2 * Math.sqrt(rest / least), plain: (xx + yy) / n < Math.max(0.5, rest) }; // (2: the points are not independent)
+    // (2: the points are not independent)
+    return { dx, dy, err: 2 * Math.sqrt(rest / least), edges: (xx + yy) / n, differs: Math.max(0, m[9] - (m[7] * m[7]) / n) / n, rest };
   }
 
   /**
    * How far has what is in this part of the picture moved, beyond what the camera has?
    * @param cam from camera(), or null: it stands still
-   * @returns { px, err: how exactly that is known (px), plain: too little to see there to tell } or null (too small)
+   * @returns { px, err: how exactly that is known (px), least: ... it has gone at least so far, seen: how much brightness that
+   *   movement has changed, compared with what the video gets wrong everywhere, plain: too little to see there } or null (too small)
    */
   function own(now, was, { x, y, width, height }, cam = null) {
     const [A, B] = [now.levels[0], was.levels[0]];
@@ -301,8 +418,37 @@
       }
     }
     if (m[8] < 12) return null;
-    const { far, err, plain } = shiftOf(m, true);
-    return { px: 2 * far, err: 2 * err, plain };
+    const s = shiftOf(m);
+    const { dx, dy, edges, differs, rest } = s;
+    // How different it looks, beyond the grain of this video, tells how far it has gone when that is too far for the shift above to
+    // follow. (Judged by its own rest instead, somebody who moved a lot was "too grainy to tell")
+    const usual = cam ? cam.grain : now.grain ?? rest; // (in the room around it)
+    const grain = Math.min(rest, 1.5 * usual + 0.3);
+    const plain = edges < Math.max(0.1, 0.5 * grain);
+    const err = s.err * Math.sqrt(Math.max(1, usual / Math.max(rest, 1e-3)));
+    // A picture that hangs or stands a little in front of the wall lags behind it, exactly along the way the camera goes, by up to
+    // DEPTH of it. That isn't a movement of its own
+    const [cx, cy] = t ? shiftAt(t, A, (x + width / 2) / 2, (y + height / 2) / 2) : [0, 0];
+    const way = cx * cx + cy * cy;
+    const lag = way > 0.06 ? Math.max(-DEPTH, Math.min(DEPTH, (dx * cx + dy * cy) / way)) : 0;
+    const least = plain ? 0 : Math.max(0, 2 * Math.sqrt(Math.max(0, differs - 2 * grain) / edges) - 2 * DEPTH * Math.sqrt(way));
+    return { px: Math.max(least, 2 * Math.hypot(dx - lag * cx, dy - lag * cy)), least, err: 2 * err, seen: Math.max(0, differs - rest) / Math.max(usual, 0.2), plain };
+  }
+
+  /**
+   * A photo moves as one stiff board, with everything around the face in it. Somebody's head moves against their own shoulders.
+   * How much of this face, and of what is around it, does not fit to one single movement?
+   * @param from [dx, dy] about how far the face went since the older picture (px; from where it was found)
+   * @returns { off: px (three of four squares fit better), went } or null: can't tell
+   */
+  function stiff(now, was, f, from, others) {
+    const only = [f.x - 0.45 * f.width, f.y - 0.4 * f.height, f.x + 1.45 * f.width, f.y + 1.6 * f.height];
+    // (without what belongs to somebody else: hair, shoulders)
+    const skip = others.map((g) => [g.x - 0.4 * g.width, g.y - 0.4 * g.height, g.x + 1.4 * g.width, g.y + 2 * g.height]);
+    const t = follow(now, was, skip, { only, from });
+    if (!t) return null;
+    const c = check(now, was, t, part(now, only, skip));
+    return c.away < 4 ? null : { off: c.surely, went: Math.hypot(...from) };
   }
 
   /** The very same picture? (the video stands still for a moment) */
@@ -313,17 +459,20 @@
     return true;
   }
 
-  const VOTES = 10;
+  const SOMEBODY = 1;
+  const PICTURE = -2;
   /** One face, over several looks. */
   class Track {
     constructor(now) {
       this.since = now;
-      this.votes = []; // the last looks: moved by itself? true, false, or null: can't tell
-      this.moves = 0; // ... all of them
+      this.sum = 0; // what all looks say together: above 0 for somebody, below for a picture
       this.looks = 0;
+      this.moves = 0; // ... in so many of them it has clearly moved by itself
+      this.forGood = false;
       this.best = 0; // how sure the detector was at best that it is a face
       this.px = null; // how far, the last time
       this.cam = null; // and the camera
+      this.rest = null; // ... and how well the room fits to that
       this.way = []; // the last looks: how far
     }
     /** How far it usually moves from one look to the next (px); null: not known. */
@@ -331,30 +480,24 @@
       const l = [...this.way].sort((a, b) => a - b);
       return l.length < 3 ? null : l[l.length >> 1];
     }
-    vote(moved) {
-      this.votes = [...this.votes, moved].slice(-VOTES);
+    /** One more look: how much it speaks for somebody (see speaks). */
+    hear(e) {
+      // (a hand passing in front of a poster looks like a movement as well: what was a picture needs more to be somebody)
+      this.sum = Math.max(-6, Math.min(8, this.sum + (e > 0 && this.sum <= PICTURE ? e / 2 : e)));
       this.looks++;
-      if (moved) this.moves++;
+      if (e >= 0.7) this.moves++;
+      if (this.sum >= 6) this.forGood = true;
     }
     /**
      * true: somebody. false: a picture (or something else that only looks like a face). null: not known yet.
-     * One movement is enough at first. After standing still it takes two, and later half of the looks: a hand passing in front
-     * of a poster looks like a movement as well. Who has moved often enough is somebody for good, however still they sit.
+     * One movement is enough at first. Who has moved often enough is somebody for good, however still they sit then.
      */
     get alive() {
-      if (this.moves >= 6 && this.moves >= 0.5 * this.looks) return true;
-      const n = this.votes.length;
-      const yes = this.votes.filter(Boolean).length;
-      if (yes && (yes === n || yes >= Math.max(2, (n < 6 ? 0.4 : 0.5) * n))) return true;
-      return this.votes.filter((v) => v === false).length >= 2 ? false : null;
+      return this.forGood || this.sum >= SOMEBODY ? true : this.sum <= PICTURE ? false : null;
     }
-    /** Without any doubt: moves in nearly every look. */
-    get lively() {
-      return this.moves >= 3 && this.moves >= 0.7 * this.looks;
-    }
-    /** Enough to be a second person beside somebody: a poster in a dark, grainy video seems to move now and then. */
+    /** Enough to be a second person beside somebody. */
     get certain() {
-      return this.alive === true && this.moves >= 2 && this.moves >= 0.6 * this.looks;
+      return this.moves >= 2 && this.sum >= 2.5;
     }
   }
 
@@ -362,6 +505,7 @@
   const KEEP = 6; // pictures
   const OLD_MS = 950; // compared with one from up to so long ago: the longer, the more somebody has moved who sits still
   const OLDEST_MS = 2500;
+  const BESIDE_MS = 2500; // somebody who was seen so long ago is still there
   /** Tells people from pictures, look by look. One per video; forget() when somebody new comes. */
   class Watch {
     constructor() {
@@ -370,6 +514,7 @@
     forget() {
       this.pictures = []; // { at, pic }
       this.tracks = [];
+      this.since = null; // the first look
     }
     /** The face that was seen here before, or null. */
     at({ x, y, width, height }) {
@@ -384,10 +529,11 @@
     }
     /**
      * @param image what the faces were found in: { data, width, height }
-     * @param quality 'dark' | 'small' (enlarged) | 'good'
+     * @param dark a dim room  @param scale the video was enlarged so many times
      * Adds to each face `who`: its Track (`who.alive`), also when it isn't known yet: it will be.
      */
-    look(image, faces, now, quality = 'good') {
+    look(image, faces, now, { dark = false, scale = 1 } = {}) {
+      this.since ??= now;
       this.tracks = this.tracks.filter((t) => now - t.at < 5000);
       if (!faces.length) return;
       const pic = picture(image);
@@ -404,44 +550,51 @@
       // (the same picture again says nothing about anybody, and is no use to compare with)
       if (this.pictures.length && same(pic, this.pictures[this.pictures.length - 1].pic)) return;
       if (was) {
-        // Whoever is alive as far as we know, or may be, is left out: the biggest one first. If that doesn't leave enough to go by
-        // (the biggest is a poster?), the next one
-        const people = [...faces].sort((a, b) => (b.who.alive === true) - (a.who.alive === true) || (a.who.alive === false) - (b.who.alive === false) || b.who.size - a.who.size);
-        let cam = null;
-        for (const person of people.slice(0, 3)) {
-          const c = camera(pic, was.pic, faces, person);
-          if (c && c.agree >= 0.5) {
-            // (nothing away from the faces says so: a wide picture comes from a camera on a desk, and that stands still. Only
-            // an upright one comes from a phone)
-            cam = c.sure || pic.height > pic.width ? c : null;
-            break;
-          }
-        }
-        // (in between: can't tell. If it isn't sure that it is the camera that moves: a picture moves exactly like its own frame,
-        // somebody never quite like their hair and shoulders. In a dark, grainy video that can't be seen)
+        // (nothing away from the faces says so: a wide picture comes from a camera on a desk, and that stands still. Only an
+        // upright one comes from a phone)
+        let cam = camera(pic, was.pic, faces);
+        if (cam && !cam.sure && pic.height <= pic.width) cam = null;
+        // It can't be told for sure how a phone has moved (nothing on the wall): then everything may move, and "the camera" may be
+        // somebody's own hair and shoulders. What helps then is that a photo is stiff
+        const unsure = pic.height > pic.width && !(cam && cam.sure);
         const far = faces.map((f) => own(pic, was.pic, f, cam));
-        const { least, most } = !cam || cam.sure ? limits(cam, quality === 'dark') : { least: 0.15, most: quality === 'good' ? 0.3 : 0.2 + 0.4 * cam.px };
-        const moved = far.map((o) => !!o && o.px >= most + 2 * o.err);
-        faces.forEach((f, i) => {
+        const rough = roughness(dark, scale);
+        const several = this.tracks.filter((t) => now - t.at < BESIDE_MS).length > 1;
+        const most = limit(cam, { rough, early: now - this.since < EARLY_MS, dark, several });
+        const well = SEEN_WELL_STILL + (several ? (cam ? moves(cam) : 1) * (SEEN_WELL - SEEN_WELL_STILL) : 0);
+        const says = faces.map((f, i) => {
           const o = far[i];
-          if (!o) return;
-          Object.assign(f.who, { px: o.px, cam: cam ? cam.px : null, way: [...f.who.way, o.px].slice(-7) });
-          // (a phone, and it can't be told how it was moved: then everything may move. Only a face this big is surely whoever holds it)
-          if (moved[i] && !cam && pic.height > pic.width && f.width < 0.35 * pic.width) return f.who.vote(null);
-          if (moved[i]) return f.who.vote(true);
-          if (o.px >= least || o.plain || o.err >= least) return f.who.vote(null);
+          if (o) Object.assign(f.who, { px: o.px, cam: cam ? cam.px : null, rest: cam ? cam.rest : null, way: [...f.who.way, o.px].slice(-7) });
+          if (unsure) {
+            const before = was.where.get(f.who);
+            const s = before && stiff(pic, was.pic, f, [f.who.x - before[0], f.who.y - before[1]], faces.filter((g) => g !== f));
+            return s ? speaks(s.off / (rough * (0.35 + 0.01 * s.went)), STIFF) / (dark ? 2 : 1) : 0; // (in the dark that is mostly noise)
+          }
+          if (!o || o.plain) return 0;
+          const z = Math.max(o.px / (most + o.err), o.least / (1.5 * most));
+          // (not known exactly enough: then only a clear movement says something)
+          if (o.err >= most && z < 1) return 0;
+          // (what can hardly be seen says nothing: see SEEN_WELL)
+          const e = speaks(Math.min(z, Math.sqrt(o.seen / well)), MOVED);
+          return z < 0.7 ? e : Math.max(0, e);
+        });
+        faces.forEach((f, i) => says[i] >= 0 && f.who.hear(says[i]));
+        faces.forEach((f, i) => {
+          if (says[i] >= 0) return;
           // Standing still: nobody does, if the camera does as well. But somebody in bed with the phone in their hand moves
-          // together with the pillow: then it only says something beside somebody else, not much smaller, who clearly does move
-          // by themselves
-          const held = cam && cam.px >= HELD;
-          const other = (g, k) => k !== i && (g.score ?? 1) >= CLEAR && g.who.size >= 0.5 * f.who.size && (g.who.lively || (moved[k] && far[k].px >= 2 * most));
-          f.who.vote(held && !faces.some(other) ? null : false);
+          // together with the pillow: then it only says something beside somebody else, not much smaller, who does move by
+          // themselves (or did a moment ago: a face isn't found in every look). And a face this big is surely whoever holds the phone
+          const other = (t) => t !== f.who && t.certain && t.best >= CLEAR && now - t.at < BESIDE_MS && t.size >= 0.5 * f.who.size;
+          const held = unsure || (cam && cam.px >= HELD);
+          const alone = !this.tracks.some(other);
+          // (and with nobody else there it may be somebody who sits very still: that takes a little longer)
+          f.who.hear((held && alone) || (unsure && f.width >= 0.35 * pic.width) ? 0 : alone ? 0.7 * says[i] : says[i]);
         });
       }
-      this.pictures = [...this.pictures, { at: now, pic }].slice(-KEEP);
+      this.pictures = [...this.pictures, { at: now, pic, where: new Map(faces.map((f) => [f.who, [f.who.x, f.who.y]])) }].slice(-KEEP);
     }
   }
 
-  CRGA.motion = { picture, camera, own, Watch };
+  CRGA.motion = { picture, camera, shiftAt, own, Watch };
   if (typeof module !== 'undefined' && module.exports) module.exports = CRGA;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

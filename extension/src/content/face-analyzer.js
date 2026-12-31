@@ -312,7 +312,7 @@
     if (face.autoExposure && face.localNormalize && best(faces) < STRONG_FACE) {
       await tryPass(() => localContrast(T, T.browser.fromPixels(canvas).toFloat(), dim ? top - lo : 255, w, h));
     }
-    if (faces.length) watchOf(video).look(ctx.getImageData(0, 0, w, h), faces, t0, dim ? 'dark' : scale >= 2 ? 'small' : 'good');
+    if (faces.length) watchOf(video).look(ctx.getImageData(0, 0, w, h), faces, t0, { dark: dim, scale });
     const ms = performance.now() - t0;
     face.lastMs = ms;
     return { w, h, scale, dark: blackish && !faces.length, lowLight, brightness: Math.round(mean), ms, faces };
