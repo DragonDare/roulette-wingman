@@ -7,9 +7,9 @@
  * The limits were measured on FairFace photos with webcam noise, compression and dark rooms:
  *   samePicture: the same video twice 100 %, two different strangers 0.1 % (also in very dark rooms)
  *   sameScene:   the same person after moving 99.6 %, two different strangers 3 %
- *   findSplit:   split screens 96-100 % (in the dark 86-99 %); normal pictures 0 % (faces), up to
- *                0.5 % (sharp, detailed group photos). main.js also wants a face in each half, three
- *                times in a row.
+ *   findSplit:   split screens 96-100 % (in the dark 86-99 %); normal pictures 1 % of 701 real
+ *                photos of people in their rooms (2.3 % before the line had to go all the way
+ *                through). main.js also wants a face in each half, three times in a row.
  * Pure logic, no DOM: unit-tested from Node.
  */
 (function (root) {
@@ -67,25 +67,27 @@
     return l != null && l > 0.5;
   };
 
-  const SPLIT = { share: 0.4, stands: 2, gaps: [0, 1, 2, 3, 4] };
+  const SPLIT = { share: 0.4, stands: 2, third: 0.2, gaps: [0, 1, 2, 3, 4] };
   /**
    * Two videos put together meet in one straight line (or a narrow gap) through the middle: many
    * rows of the picture jump at exactly that place, clearly more than right beside it, and more than
    * at (nearly) any other place in the picture (hair, patterned clothes, shelves jump everywhere).
+   * And the line goes all the way through: in each `third` of it there are some. The edge of a door or a
+   * cupboard isn't that long (a woman was skipped for one: her face above it, somebody else's below).
    * @param g grey values (0-255), row by row
    * @returns 'x' (side by side) | 'y' (one above the other) | null
    */
   function findSplit(g, w, h) {
     const look = (len, rows, at) => {
       const step = (r, k) => Math.abs(at(r, k) - at(r, k - 1));
-      /** share of the rows with a jump at c and, `gap` further on, another one */
-      const share = (c, gap) => {
+      /** share of the rows (or only of these) with a jump at c and, `gap` further on, another one */
+      const share = (c, gap, from = 0, to = rows) => {
         let hits = 0;
-        for (let r = 0; r < rows; r++) {
+        for (let r = from; r < to; r++) {
           const d = gap ? Math.min(step(r, c), step(r, c + gap)) : step(r, c);
           if (d > 5 && d > 1.5 * Math.max(step(r, c - 3), step(r, c - 2), step(r, c + gap + 2), step(r, c + gap + 3))) hits++;
         }
-        return hits / rows;
+        return hits / (to - from);
       };
       let found = 0;
       for (const gap of SPLIT.gaps) {
@@ -99,7 +101,9 @@
         const best = Math.max(...middle.map((c) => share(c, gap)));
         if (best < SPLIT.share || best <= found) continue; // (nearly always: the rest is rarely needed)
         const rest = others.map((c) => share(c, gap)).sort((x, y) => x - y);
-        if (best >= SPLIT.stands * rest[Math.floor(rest.length * 0.9)]) found = best;
+        if (best < SPLIT.stands * rest[Math.floor(rest.length * 0.9)]) continue;
+        const through = [0, 1, 2].every((k) => middle.some((c) => share(c, gap, Math.round((k * rows) / 3), Math.round(((k + 1) * rows) / 3)) >= SPLIT.third));
+        if (through) found = best;
       }
       return found;
     };

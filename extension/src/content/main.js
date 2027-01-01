@@ -189,7 +189,7 @@
     if (judge.youngLooks.length) c.young = Math.round(judge.youngScore * 100) / 100; // (from 0.5 on: skipped)
     if (judge.youngScore > -0.75) c.youngLooks = judge.youngLooks.map((y) => Math.round(y * 10) / 10); // (look by look)
     if (judge.someone.length) c.body = judge.someone.map((p) => `${n(p.man)}/${n(p.woman)}/${n(p.none)}`); // (man / woman / nobody, %)
-    if (judge.sceneLog.length) c.others = judge.sceneLog.map((s) => `${s.z.toFixed(1)}${s.open ? '?' : ''}${s.covered ? 'p' : ''}${s.behind ? 'b' : ''}${s.face ? '' : 'x'}${s.locked ? '*' : ''}`).join(' '); // (the whole picture: > 0: rather several people than one. ?: a second face was there that might be a photo. p: one that is a photo, painted over. b: somebody further back. x: no face at all. *: she was protected already)
+    if (judge.sceneLog.length) c.others = judge.sceneLog.map((s) => `${s.z.toFixed(1)}${s.room == null ? '' : `/${s.room.toFixed(1)}`}${s.open ? '?' : ''}${s.covered ? 'p' : ''}${s.moves ? 'B' : s.behind ? 'b' : ''}${s.face ? '' : 'x'}${s.locked ? '*' : ''}`).join(' '); // (the whole picture: > 0: rather somebody next to them than not / anybody else in the room, also further back. ?: a second face was there that might be a photo. p: one that is a photo, painted over. b: a much smaller face, somebody further back or a small photo, B: that moves by itself. x: no face at all. *: she was protected already)
     const real = judge.lastFaces.filter((f) => f.who && f.who.asked).map((f) => f.who.real.toFixed(1));
     if (real.length) c.real = real.join(' + '); // (a close look at the faces of the last check: > 0: rather a real one than one on a picture)
     if (judge.crowd.length) c.crowd = judge.crowd; // (frames with two or more faces: how many people that made, and why)
@@ -307,6 +307,7 @@
     if (!state.alerted) state.calledAfter = Math.round((performance.now() - state.partnerSince) / 100) / 10;
     state.alerted = maybe ? 'maybe' : true;
     if (!settings.alertSound && !settings.alertFlash) return;
+    judge.called = true; // (you are on your way: nobody further back in the room ends it now)
     log('alert:', reason);
     hud.hideEnded(); // about the last stranger: not on top of this
     const text = reason === 'young' ? 'Looks young: check their age' : reason === 'maybe-hidden' ? 'Maybe a woman, no face to be seen: have a look' : maybe ? 'Maybe a woman: have a look' : reason === 'female-voice' ? "Woman's voice (camera dark or no face)" : 'Woman on screen';
@@ -418,7 +419,7 @@
           if (judge.looksYoung) tips.status = 'Looks young, but not clearly under age: not skipped for it. Check their age yourself: skip, or go on talking';
           break;
         case 'skip':
-          status = judge.decided.reason === 'young' ? 'Looks under age: skipping…' : 'Male: skipping…';
+          status = { young: 'Looks under age: skipping…', 'not-alone': 'Not alone: skipping…', idle: 'Nobody there: skipping…' }[judge.decided.reason] || 'Male: skipping…';
           statusKind = 'skip';
           break;
         default: {
@@ -703,6 +704,7 @@
     const sameChat = !state.skippedKey && !!state.partnerKey && ids.some((id) => before.includes(id)) && !aSwitch;
     // you kept her, or she was confirmed, and somebody else's video came or went: that stays so
     const lock = sameChat && judge.locked && stillHere ? { by: judge.femaleBy, kept: judge.keptByUser } : null;
+    const called = sameChat && stillHere && judge.called; // (the same for the call you got for her)
     if (!sameChat) state.first = ids;
     // the previous stranger left by themselves (or you pressed Next): a light still on from the
     // skip before that must not look like the filter skipped them too
@@ -737,9 +739,15 @@
     judge.reset();
     forgetVoice();
     if (lock) judge.restoreLock(lock);
-    if (carried && carried.key === key && carried.lock) {
-      judge.restoreLock(carried.lock);
-      state.alerted = true;
+    judge.called = called;
+    if (carried && carried.key === key) {
+      if (carried.lock) {
+        judge.restoreLock(carried.lock);
+        state.alerted = true;
+      }
+      // (you are with them, or were called over: somebody who shows up further back doesn't end that, also right after an update)
+      if (carried.withYou) judge.meet(false);
+      judge.called = !!carried.called;
     }
     carried = null;
     state.lastResult = null;
@@ -814,7 +822,9 @@
       d.reason === 'group'
         ? `group chat (${d.people} people)`
         : d.reason === 'not-alone'
-          ? d.hidden
+          ? d.room
+            ? 'not alone (somebody else is in the room)'
+            : d.hidden
             ? 'not alone (somebody is next to them)'
             : `not alone (${d.people} people in their video)`
         : d.reason === 'young'
@@ -1091,7 +1101,8 @@
         hud.clearBoxes();
         delay = 400;
         // somebody joined later, in the same video? (a friend next to her, or a second video put
-        // into hers; the faces are looked at about twice a second, while you talk to her)
+        // into hers; the faces are looked at about twice a second, while you talk to her. Somebody
+        // further back in her room doesn't count any more now)
         const video = remotes[0].video;
         const split = settings.skipGroups && remotes.length === 1 && media.splitScreen(video);
         if (!judge.keptByUser && remotes.length === 1 && (split || settings.onlyAlone !== false || judge.ageOpen) && video.videoWidth) {
@@ -1203,8 +1214,8 @@
       else hud.clearBoxes();
       handleDecision(d);
       if (!d && merged.faces.length && judge.maybeFemale) callYou(judge.looksYoung ? 'young' : 'maybe');
-      // somebody next to her who has no face to count (turned away, half out of the picture), or may be a photo on the wall? Two
-      // friends who both hide their faces?
+      // somebody else in the room who has no face to count (turned away, half out of the picture, further back), or may be a photo on
+      // the wall? Two friends who both hide their faces?
       const lookAround = async () => {
         if (remotes.length !== 1 || analysed.length !== 1 || !judge.sceneWanted(t)) return;
         const { video, res } = analysed[0];
@@ -1213,8 +1224,8 @@
         const s = await sceneLook(video, res);
         extra += performance.now() - from;
         if (!s || face.gpuLost() || state.partnerKey !== key || judge.decided || !filterOn() || !alive()) return;
-        handleDecision(judge.addScene(s.several, performance.now(), others));
-        if (judge.several() > 0) delay = Math.min(delay, WHO_INTERVAL_MS); // (maybe: the next look will tell more)
+        handleDecision(judge.addScene(s.several, performance.now(), { ...others, room: s.room }));
+        if (judge.several() > 0 || (judge.roomCounts && judge.room() > 0)) delay = Math.min(delay, WHO_INTERVAL_MS); // (maybe: the next look will tell more)
       };
       if (!d && !merged.dark) await lookAround();
       // no face visible: does the body / clothing look male? (CLIP, a few times a second)
@@ -1318,10 +1329,10 @@
   const canTellAge = () => !!bodyNet && !bodyDisabled && bodyNet.usable() && face.usingModel === 'crga' && (bodyNet.ready ? !!(bodyNet.face && bodyNet.face.young) : !bodyNet.error);
   /**
    * The people on their posters, in the video's own pixels: the looks at the whole picture leave them out.
-   * @param list which faces that are. How many people are there? For that only those that stand still: if the second model takes a face
+   * @param list the faces. How many people are there? For that only those that stand still (CRGA.paintedOver): if the second model takes a face
    *   for a picture, and that is painted over before it is asked again, it only hears its own answer
    */
-  const onTheWall = (res, list = CRGA.isPicture) => res.faces.filter(list).map((f) => ({ x: f.x / res.scale, y: f.y / res.scale, width: f.width / res.scale, height: f.height / res.scale }));
+  const onTheWall = (res, list = res.faces.filter(CRGA.isPicture)) => list.map((f) => ({ x: f.x / res.scale, y: f.y / res.scale, width: f.width / res.scale, height: f.height / res.scale }));
   /** Real faces, or on pictures? The second model looks at those whose movement doesn't say so yet. */
   async function askAboutFaces(video, res) {
     if (!bodyModelReady() || !bodyNet.scene || bodyNet.faceMs > SLOW_LOOK_MS) return;
@@ -1339,9 +1350,11 @@
   /** Somebody next to the one whose face is seen? ({ several, real }: odds; null: not this time) */
   async function sceneLook(video, res) {
     // (a slow computer: every other look, once there are enough of them for her to be announced)
-    if (bodyNet.faceMs > SLOW_LOOK_MS && judge.scene.length >= 3 && (state.sceneTurn = !state.sceneTurn)) return null;
-    const s = await bodyNet.sceneLook(video, onTheWall(res, CRGA.standsStill));
-    if (debug && s) log('whole picture: several people?', s.several.toFixed(1));
+    // (or it looks like somebody else in the room: then every one of them)
+    const room = judge.roomCounts && judge.room() > 0;
+    if (bodyNet.faceMs > SLOW_LOOK_MS && judge.scene.length >= 3 && !room && (state.sceneTurn = !state.sceneTurn)) return null;
+    const s = await bodyNet.sceneLook(video, onTheWall(res, CRGA.paintedOver(res.faces, judge.usableFaces(res.faces), judge.locked)));
+    if (debug && s) log('whole picture: several people?', s.several.toFixed(1), 'anybody else in the room?', s.room == null ? '-' : s.room.toFixed(1));
     return s;
   }
   const SLOW_LOOK_MS = 120;
@@ -1467,7 +1480,7 @@
   function dispose() {
     if (disposed) return;
     disposed = true;
-    window.__crgaCarry = { at: Date.now(), key: state.partnerKey, pause: state.pause, lock: judge.locked && !judge.decided ? { by: judge.femaleBy, kept: judge.keptByUser } : null };
+    window.__crgaCarry = { at: Date.now(), key: state.partnerKey, pause: state.pause, withYou: judge.withYou && !judge.decided, called: judge.called && !judge.decided, lock: judge.locked && !judge.decided ? { by: judge.femaleBy, kept: judge.keptByUser } : null };
     window.removeEventListener('pointerdown', onYourInput, true);
     window.removeEventListener('keydown', onYourInput, true);
     clearTimeout(tickTimer);
@@ -1626,7 +1639,7 @@
                 : 'not loaded',
       bodyPrecision: bodyNet && bodyNet.ready ? bodyNet.precision() : null, // ('half': 16-bit numbers on the graphics card)
       faceDoubleCheckMs: bodyNet && bodyNet.faceMs ? Math.round(bodyNet.faceMs) : null,
-      sceneModel: bodyNet && bodyNet.scene ? 'ready' : 'not loaded', // ("is somebody else there?")
+      sceneModel: bodyNet && bodyNet.scene ? (bodyNet.room ? 'ready' : 'ready, without the room') : 'not loaded', // ("is somebody else there?")
       lastBody: state.lastBody ? { man: pct(state.lastBody.man), woman: pct(state.lastBody.woman), nobody: pct(state.lastBody.none), ms: state.lastBody.ms } : null,
       paused: state.pause ? (state.pause.key ? 'for this person' : 'for the next person') : null,
       words: {

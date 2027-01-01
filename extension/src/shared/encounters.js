@@ -3,7 +3,7 @@
  *   males   - a male was detected (face or voice), whether or not the skip click worked
  *   females - confirmed female (face or voice)
  *   unclear - left before we could tell (no face and no voice, or the model stayed unsure), or looked under age
- *   groups  - a group chat (2+ strangers on screen)
+ *   groups  - a group chat (2+ strangers on screen), or somebody who isn't alone in their own video
  *
  * A stranger first counted female who is later skipped because a man appeared is moved
  * from "females" to "males" (the connection contained a male).
@@ -82,12 +82,12 @@
 
   /**
    * Which of the older chats "Copy diagnostics" still lists, i.e. which ones you may ask about later: you ended it, a
-   * voice was heard, the site needed you, *looks under age*, a long talk. And a man's looks as the reason although that
+   * voice was heard, the site needed you, *looks under age*, *not alone*, a long talk. And a man's looks as the reason although that
    * may have been a mistake: there was a second face (her pictures, a friend), or the face looked like a woman's for a moment.
    * @param c as noteChat in main.js writes them: faces ["99 (94/98) 71px s87 + 20 (47/25) 75px s86", ...], one text per look
    */
   function worthALook(c) {
-    if (c.who === 'you' || c.voice || c.voiceHeld || c.needsYou || /under age/.test(c.why || '') || c.s >= 15) return true;
+    if (c.who === 'you' || c.voice || c.voiceHeld || c.needsYou || /under age|not alone/.test(c.why || '') || c.s >= 15) return true;
     if (c.who !== 'filter') return false;
     return !!(c.crowd || c.pictures) || (c.faces || []).some((look) => look.split(' + ').length > 1 || parseInt(look, 10) < 50);
   }

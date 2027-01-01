@@ -64,9 +64,9 @@ clip_hidden.json
   output for FairFace photos (Karkkainen & Joo, WACV 2021, CC BY 4.0) and Myntra product photos
   (Fashion Product Images dataset). It contains no pictures.
 
-clip_scene.json / clip_scene.bin
+clip_scene.json / clip_scene.bin, clip_room.json / clip_room.bin
   The last two layers of CLIP's image encoder (see clip_body) and what follows them, taught by
-  training/alone_head.py to say whether somebody else is in the picture. Learned from photos of
+  training/alone_head.py and room_head.py to say whether somebody else is in the picture. Learned from photos of
   Open Images V7 (Google LLC and the photographers on Flickr; labels CC BY 4.0, photos CC BY 2.0):
   https://storage.googleapis.com/openimages/web/index.html. It contains no pictures.
 

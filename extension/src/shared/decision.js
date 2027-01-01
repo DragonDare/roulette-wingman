@@ -17,10 +17,12 @@
  *    pauses, or listens to you, is not "nobody there". 30 s if it sounded like a woman, but not
  *    clearly enough (a loud room) to protect her, or if hair, forehead or clothes look more like a woman's
  *    than a man's. Also 12 s if a face was seen that looked female.
- *  - Two or more people in the stranger's own video (friends on one sofa) => skip ("not alone"):
- *    the user only wants to talk to women on their own. Also when a friend joins later (with more
- *    evidence then). Before she is protected also a friend without a face to count, turned away or half
- *    out of the picture: the second model looks at the whole picture for that. Setting onlyAlone.
+ *  - Two or more people to be seen in the stranger's own video (friends on one sofa, or somebody further
+ *    back in the room) => skip ("not alone"): the user only wants to talk to women on their own. Also
+ *    without a face to count (turned away, half out of the picture, too far away): the second model looks
+ *    at the whole picture for that. Once she is protected, or the user is with her, only somebody about as
+ *    near as she is ends it (with more evidence then), not somebody who walks through further back.
+ *    Setting onlyAlone.
  *  - Looks like a child, boy or girl => skip ("looks under age"): Chatroulette is for adults, and to the
  *    other checks a boy or girl often looks like a woman. Who looks young, but not clearly under age, is
  *    neither skipped nor protected: you are called over to check their age.
@@ -111,6 +113,8 @@
   // On the real site a woman, already confirmed, was skipped as "3 people": her other "faces" scored 0.51-0.59. Photos
   // of 2500 women (node test/e2e/eval-faces.mjs alone): the hands, microphones and patterns taken for a face are down there;
   // whole faces reach 0.69 in 99 of 100 pictures, a friend whose head is cut off 0.60-0.68.
+  // `minRatio`: about as near as they are, a face at least half as big. That decides who is judged, and who counts once the user is with
+  // her. (Somebody further back counts before that: see ROOM. Not by their face: a television, a mirror and a T-shirt have faces, too.)
   const ALONE = { minRatio: 0.5, minScore: 0.6, still: 0.2, window: 5, needed: 4, lockedWindow: 7, lockedNeeded: 6, lockedScore: 0.7, doubtMs: 3000, posterMs: 1200 };
   // `lockedScore`: once she is protected, a second face must be clearer than that. On the real site something in a woman's background
   // scored 0.57-0.68 and moved, in 5 of 7 looks: one more, and she would have been skipped in the middle of the conversation.
@@ -119,22 +123,37 @@
    * on the wall, because the phone shakes? The second model says so from the whole picture (body-net.js, sceneLook: odds, > 0: more
    * likely several people than one), at every look at her until she is protected. On the real site such pairs were announced as
    * "Woman on screen", and the user had to say the skip word.
-   * `skip`: so much on average over `looks` looks in at least `ms`: somebody is there, also without a face (`sure`: this much takes
-   * one look less; `faceless`: so much if no face at all is to be seen, two friends who both hide or look away; `behind`: so much if
-   * there is a much smaller face as well. One person clearly further back in the room may be there, the user is fine with that, but
-   * hardly a whole group). Photos that weren't
-   * used for teaching it: above 2.4 for 77 of 100 women with somebody next to them whose face can't be found, for 8 of 2837 women on
-   * their own, and for 11 of 100 with somebody clearly further back in the room (if that face is found: above 3.5 for 4 of 100).
-   * `hold`: up to here nobody seems to be there; in between she is announced a little later (ALONE.doubtMs). `clear`: below that two
-   * looks are enough for it, else it takes three (88 of 100 women on their own are, and 1 of 100 with somebody hidden next to them). `most`: so many looks
-   * with a face, and as many without one (`settled`: if they are all clear), then that's that, until a second face turns up (older looks than `old` ms don't count then). For a second face that is there, but may be a picture, see `lean`; from `pair` on a faint one will do, and below `one`
-   * the whole picture shows one person: then it is a poster, a television or a mirror. Unless it has clearly moved by itself `moves`
-   * times, and the whole picture isn't below `none`: the model may be wrong about something it has never seen the like of (people cut
-   * out by a virtual background: -0.4 to -2.6 in the tests. Two posters that seemed to move so often on a shaking phone: -3.9, -5.3).
+   * `skip`: so much on average over `looks` looks in at least `ms`: somebody is there, also without a face (`sure`: this much takes one
+   * look less; `faceless`: so much if no face at all is to be seen, two friends who both hide or look away; `behind`: so much if there is
+   * a much smaller face as well, a television perhaps, unless the answer for the whole room speaks for somebody, too). Photos that weren't
+   * used for teaching it: above 2.4 for 77 of 100 women with somebody next to them whose face can't be found, for 8 of 2837 women on their
+   * own, and for 11 of 100 with somebody further back in the room: this answer is about somebody next to her (see ROOM).
+   * `hold`: up to here nobody seems to be there; in between she is announced a little later (ALONE.doubtMs). `clear`: below that two looks
+   * are enough for it, else it takes three (88 of 100 women on their own are, and 1 of 100 with somebody hidden next to them). `most`: so
+   * many looks with a face, and as many without one (`settled`: if they are all clear), then that's that, until a second face turns up
+   * (older looks than `old` ms don't count then). For a second face that is there, but may be a picture, see `lean`; from `pair` on a
+   * faint one will do, and below `one` the whole picture shows one person: then it is a poster, a television or a mirror. Unless it has
+   * clearly moved by itself `moves` times, and the whole picture isn't below `none`: the model may be wrong about something it has never
+   * seen the like of (people cut out by a virtual background: -0.4 to -2.6 in the tests. Two posters that seemed to move so often on a
+   * shaking phone: -3.9, -5.3).
    * Once she is protected, only a second face counts, as before, and only if the whole picture speaks for it, too (`locked`, over the
    * last `lockedMs`): a poster that seems to move must not end a conversation.
    */
   const BESIDE = { looks: 4, window: 8, ms: 900, skip: 2.4, sure: 4, faceless: 3, behind: 3.5, pair: 2.5, hold: 0.5, clear: -1.5, one: -0.5, moves: 6, none: -3, most: 14, settled: 5, old: 8000, locked: 1.5, lockedMs: 5000 };
+  /**
+   * And is there anybody else in the room at all, also further back? "If there is more than one person visible in the room", the user
+   * wants to skip. A second answer of its own (body-net.js, sceneLook: `room`), because it is used for one thing only: as long as she
+   * isn't protected and the user isn't with her, so much on average (`skip`) over `looks` looks in at least `ms` means that somebody is
+   * there, if it still looks like it in the last two (`few` looks are enough if they are spread over `slow` ms: a slow computer). The
+   * first `from` ms don't count: a new call is still blurry. `faceless`: so much if her own face isn't to be seen, but then what speaks
+   * for somebody next to her is added (both answers may be unsure, and agree). `seen`: this much will do if a small face was found as
+   * well that has moved by itself again and again (a television does that, too, but it looks like nobody). `hold`, `clear`: as above, for
+   * the moment she is announced; but as long as it clearly looks like somebody and there were too few looks, she isn't, for up to twice
+   * ALONE.doubtMs. Photos that weren't used for teaching it: above 1.3 for 1 of 992 women on their own, for 12 of 1157 people with
+   * pictures, screens and mirrors hung up around them, and for 78 of 100 with somebody further back. Without a face to be found: above
+   * 2.5 for 1 of 250 on their own, and for 71 of 100 with somebody else.
+   */
+  const ROOM = { looks: 4, ms: 800, few: 3, slow: 1200, from: 250, skip: 1.3, seen: 0.5, faceless: 2.5, hold: -0.25, clear: -1.2 };
   /**
    * ... and how much that says about a second face, together with the close look at it (motion.js: `real`), if there was one. It is added
    * to what its own movement says (`sum`): somebody from 2.5 on. Fitted to 1795 pairs with two faces and 232 people with a picture of
@@ -199,13 +218,14 @@
    *   picture: that is not enough to skip anybody, but nobody is protected as "a woman on her own" either, for a while (doubtMs)
    * @param locked she is protected already: only faces that leave no doubt
    * @param z what the whole picture says about that (odds, see BESIDE); null: nothing
+   * @param hers how big her own face was a moment ago: two children behind her don't count as two people because she has turned round to them
    */
-  function peopleIn(faces, maybe = false, locked = false, z = null) {
+  function peopleIn(faces, maybe = false, locked = false, z = null, hers = 0) {
     if (!faces || faces.length < 2) return faces ? faces.length : 0;
     if (!maybe && locked && z != null && z < BESIDE.locked) return 1;
     const clear = [...(maybe ? maybeFaces(faces) : clearFaces(faces, locked ? ALONE.lockedScore : ALONE.minScore, locked ? null : z))];
     if (clear.length < 2) return 1;
-    const big = Math.max(...clear.map(sizeOf));
+    const big = Math.max(hers, ...clear.map(sizeOf));
     const kept = [];
     for (const f of clear.sort((a, b) => sizeOf(b) - sizeOf(a))) {
       const s = sizeOf(f);
@@ -242,6 +262,7 @@
     return 1 / (1 + Math.exp(-mean));
   };
   const LOOKS = 40; // so many looks are remembered
+  const AWAY_MS = 10000; // she may turn round to somebody behind her for so long: see turnedAway()
   const WALL_MS = 10000; // a picture of a man was seen within so long: then "looks like a man" about the whole video says nothing
   const LEAN_MIN = 0.55;
   const LEAN_MARGIN = 0.1;
@@ -310,6 +331,7 @@
       this.mayBeChild = false; // looked quite young once (YOUNG.doubt)
       this.ageLooks = 0; // how many looks at their age there were
       this.withYou = false; // you are talking to them, or have looked after a call (set by main.js): meet()
+      this.called = false; // the user was called over for them (set by main.js)
       this.decided = null; // the skip decision, once made
     }
 
@@ -332,7 +354,7 @@
     /** How many people there are in each of the last looks, going by what is known now. */
     countPeople(now) {
       // (per video: two videos are a group chat, not this)
-      const count = (l, maybe, z) => Math.max(0, ...[...new Set(l.faces.map((f) => f.video))].map((v) => peopleIn(l.faces.filter((f) => f.video === v), maybe, this.locked, z)));
+      const count = (l, maybe, z) => Math.max(0, ...[...new Set(l.faces.map((f) => f.video))].map((v) => peopleIn(l.faces.filter((f) => f.video === v), maybe, this.locked, z, this.locked || this.withYou ? this.turnedAway(v, l) : 0)));
       const z = this.wholePicture(now);
       const last = this.frames[this.frames.length - 1];
       this.people = this.frames.map((l) => l.people ?? count(l, false, z));
@@ -357,7 +379,8 @@
       if (this.locked) return this.secondFace;
       const face = this.faceVisible(now);
       const n = this.sceneLog.filter((s) => s.face === face).length;
-      if (this.withYou || (!this.secondFace && n >= (this.several() < BESIDE.clear ? BESIDE.settled : BESIDE.most))) return false;
+      const clear = this.several() < BESIDE.clear && !(this.room() > ROOM.clear);
+      if (this.withYou || (!this.secondFace && n >= (clear ? BESIDE.settled : BESIDE.most))) return false;
       if (this.lastFaceAt !== now) return !face && this.framesAnalyzed >= 2; // (nobody's face to be seen)
       // (a man goes in any case. Unless there is a woman's face next to his, about as big: that may be her, and he her poster)
       const big = Math.max(0, ...this.lastFaces.map(sizeOf));
@@ -385,17 +408,25 @@
       if (!l.length) return this.locked ? -Infinity : null; // (protected, and not looked at yet: that comes first)
       return l.reduce((a, s) => a + s.z, 0) / l.length;
     }
+    /** Does somebody further back in the room count? Not once the user was called over or is with her: a good talk isn't cut off for it. */
+    get roomCounts() {
+      return !this.locked && !this.femaleConfirmed && !this.withYou && !this.called;
+    }
+    /** How much it looks as if anybody else were in the room, on average. @param n so many looks at least; -Infinity: fewer, or no model for that */
+    room(n = 2, l = this.scene.filter((s) => s.room != null && s.face && !s.open)) {
+      return l.length < n ? -Infinity : l.reduce((a, s) => a + s.room, 0) / l.length;
+    }
     /**
      * One look at the whole picture.
-     * @param z odds (> 0: more likely several people than one)
-     * @param others which other faces there are (CRGA.othersIn)
-     * @returns null | {action:'skip', reason:'not-alone', hidden: true}
+     * @param z odds (> 0: more likely somebody is next to them than not)
+     * @param others which other faces there are (CRGA.othersIn), and room: the odds that anybody else is in the room, also further back
+     * @returns null | {action:'skip', reason:'not-alone', hidden: true, room: somebody else in the room, not necessarily next to them}
      */
-    addScene(z, now, { open = false, covered = false, behind = false } = {}) {
+    addScene(z, now, { open = false, covered = false, behind = false, moves = false, room = null } = {}) {
       if (z == null || this.decided || this.keptByUser || this.s.onlyAlone === false) return null;
       const face = this.faceVisible(now);
-      this.scene = [...this.scene.filter((s) => now - s.now < BESIDE.old), { now, z, open, covered, behind, face }].slice(-BESIDE.window);
-      this.sceneLog = [...this.sceneLog, { z, open, covered, behind, face, locked: this.locked }].slice(-2 * BESIDE.most);
+      this.scene = [...this.scene.filter((s) => now - s.now < BESIDE.old), { now, z, room, open, covered, behind, moves, face }].slice(-BESIDE.window);
+      this.sceneLog = [...this.sceneLog, { z, room, open, covered, behind, moves, face, locked: this.locked }].slice(-2 * BESIDE.most);
       // (with this look it may be clear already that the second face is somebody)
       this.countPeople(now);
       if (this.together(now)) return this.decided;
@@ -406,10 +437,27 @@
       const mean = l.reduce((a, s) => a + s.z, 0) / l.length;
       const seen = l.every((s) => s.face);
       const sure = seen && mean >= BESIDE.sure;
-      const least = !seen ? BESIDE.faceless : 2 * l.filter((s) => s.behind).length >= l.length ? BESIDE.behind : BESIDE.skip;
-      if (mean < least || l.length < BESIDE.looks - (sure ? 1 : 0) || now - l[0].now < (sure ? 0.6 : 1) * BESIDE.ms) return null;
-      this.decided = { action: 'skip', reason: 'not-alone', people: 2, hidden: true };
+      const small = 2 * l.filter((s) => s.behind).length >= l.length && !(this.room() > 0);
+      const beside = mean >= (!seen ? BESIDE.faceless : small ? BESIDE.behind : BESIDE.skip) && l.length >= BESIDE.looks - (sure ? 1 : 0) && now - l[0].now >= (sure ? 0.6 : 1) * BESIDE.ms;
+      if (!beside && !this.someoneInRoom(now)) return null;
+      this.decided = { action: 'skip', reason: 'not-alone', people: 2, hidden: true, ...(beside ? {} : { room: true }) };
       return this.decided;
+    }
+    /** ... anybody else in the room, also further back (see ROOM) */
+    someoneInRoom(now) {
+      if (!this.roomCounts) return false;
+      const l = this.roomLooks();
+      const enough = l.length && (l.length >= ROOM.looks || (l.length >= ROOM.few && now - l[0].now >= ROOM.slow)) && now - l[0].now >= ROOM.ms;
+      if (!enough || !l.slice(-2).every((s) => s.room > 0)) return false;
+      const room = this.room(1, l);
+      if (l.every((s) => s.face)) return room >= (l[l.length - 1].moves ? ROOM.seen : ROOM.skip);
+      return room > 0 && room + Math.max(0, l.reduce((a, s) => a + s.z, 0) / l.length) >= ROOM.faceless;
+    }
+    /** ... the looks that count for it: those with her face, if there are some */
+    roomLooks() {
+      const l = this.scene.filter((s) => s.room != null && !s.open && s.now - this.firstFrameAt >= ROOM.from);
+      const seen = l.filter((s) => s.face);
+      return seen.length >= ROOM.few || (seen.length && this.faceVisible(l[l.length - 1].now)) ? seen : l;
     }
 
     /** Detection score a face needs (lower in dim pictures, where real faces score lower). */
@@ -639,6 +687,21 @@
       return big;
     }
 
+    /**
+     * How big her face was lately, if it isn't there now: she has turned round to somebody behind her. (If one of the faces that are there
+     * is the same one, only smaller, or is where hers was, she has moved back herself to make room: then that is how big she is.)
+     */
+    turnedAway(video, look) {
+      const here = look.faces.filter((f) => f.video === video);
+      const there = (f, g) => Math.abs((g.x ?? 0) + g.width / 2 - (f.x ?? 0) - f.width / 2) < f.width / 2 && Math.abs((g.y ?? 0) + (g.height ?? g.width) / 2 - (f.y ?? 0) - (f.height ?? f.width) / 2) < (f.height ?? f.width) / 2;
+      let big = 0;
+      for (const l of this.looks) {
+        if (l.now > look.now || look.now - l.now > AWAY_MS) continue;
+        for (const f of l.faces) if (f.video === video && f.who && f.who.alive && !here.some((g) => g.who === f.who || there(f, g))) big = Math.max(big, sizeOf(f));
+      }
+      return big;
+    }
+
     /** Somebody or a picture: not known yet for the face that counts. (The next look should come soon.) */
     waiting(now) {
       const l = this.looks[this.looks.length - 1];
@@ -656,9 +719,11 @@
     alone() {
       if (this.s.onlyAlone === false) return true;
       // (the whole picture hasn't been looked at often enough yet, or looks a little like several people)
-      const enough = this.scene.length >= BESIDE.looks - 1 || (this.scene.length >= 2 && this.several() < BESIDE.clear);
-      const unseen = this.sceneCheck && !this.withYou && this.history.length > 0 && (!enough || this.several() > BESIDE.hold);
-      const inDoubt = !this.femaleConfirmed && this.lookedMs < ALONE.doubtMs && (unseen || this.maybePeople.some((p) => p >= 2));
+      const enough = this.scene.length >= BESIDE.looks - 1 || (this.scene.length >= 2 && this.several() < BESIDE.clear && !(this.room() > ROOM.clear));
+      const unseen = this.sceneCheck && !this.withYou && this.history.length > 0 && (!enough || this.several() > BESIDE.hold || this.room() > ROOM.hold);
+      // (it clearly looks like somebody else in the room, but there weren't enough looks yet: a slow computer, or a face that is found now and then)
+      const soon = this.roomCounts && this.lookedMs < 2 * ALONE.doubtMs && this.room(1) >= ROOM.skip && this.roomLooks().length < ROOM.looks;
+      const inDoubt = !this.femaleConfirmed && (soon || (this.lookedMs < ALONE.doubtMs && (unseen || this.maybePeople.some((p) => p >= 2))));
       return !inDoubt && this.people.slice(-3).every((p) => p < 2);
     }
 
@@ -958,7 +1023,8 @@
    * @param usable those that are judged
    * @returns { open: a second one, about as big as theirs, of which its movement doesn't say yet whether it is somebody or a picture,
    *   covered: one that stands still, so a picture: it is painted over for that look,
-   *   behind: a much smaller one: somebody clearly further back in the room }
+   *   behind: a much smaller one: somebody further back in the room, or a small picture,
+   *   moves: ... that has moved by itself again and again }
    */
   CRGA.othersIn = (faces, usable = faces) => {
     const there = usable.filter((f) => !standsStill(f));
@@ -966,11 +1032,22 @@
     const beside = (f) => main && f !== main && sizeOf(f) >= ALONE.minRatio * sizeOf(main);
     const clear = faces.filter((f) => !standsStill(f) && (f.score ?? 1) >= ALONE.minScore);
     const big = Math.max(0, ...clear.map(sizeOf));
+    const back = clear.filter((f) => sizeOf(f) < ALONE.minRatio * big);
     return {
       open: there.some((f) => beside(f) && !!f.who && !f.who.certain),
       covered: usable.some((f) => beside(f) && standsStill(f)),
-      behind: clear.some((f) => sizeOf(f) < ALONE.minRatio * big),
+      behind: back.length > 0,
+      moves: back.some((f) => !!f.who && movesOn(f)),
     };
+  };
+  /**
+   * Which faces are painted over before the whole picture is looked at? Those on pictures that are known as such by their movement. But
+   * before the user is with her only those about as big as hers: with a phone in the hand, somebody who sits further back stands as still
+   * as a photo. (The small ones on pictures it must know by itself.)
+   */
+  CRGA.paintedOver = (faces, usable = faces, locked = false) => {
+    const big = Math.max(0, ...usable.filter((f) => !standsStill(f)).map(sizeOf));
+    return faces.filter((f) => standsStill(f) && (locked || sizeOf(f) >= ALONE.minRatio * big));
   };
   CRGA.maleScore = maleScore;
   CRGA.surelyFemale = surelyFemale;

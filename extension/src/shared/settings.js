@@ -19,7 +19,7 @@
     femaleThreshold: 0.6, // a face counts as female when P(female) >= this
     minDetectionScore: 0.5, // ignore weak face detections
     lowLightMinDetectionScore: 0.4, // ...but accept slightly weaker ones in a dim picture
-    minFaceSize: 36, // px, in the 640px analysis frame (ignores tiny faces/posters far away)
+    minFaceSize: 36, // px, in the 640px analysis frame (tiny faces far away aren't judged; whether somebody is there, the whole picture says)
     detector: 'yunet', // 'yunet' (best on blurry / dark / small faces) | 'ssd' (classic) | 'tiny' (fast, for slow PCs)
     genderModel: 'crga', // 'crga' (tuned: Indian faces, distance, low light) | 'faceapi' (original)
     analysisIntervalMs: 250,
@@ -47,7 +47,7 @@
 
     // ---- Group chats ----
     skipGroups: true, // 2+ strangers on screen (3-person chat) => skip, whatever their gender
-    onlyAlone: true, // 2+ people in the stranger's own video (friends together) => skip
+    onlyAlone: true, // 2+ people in the stranger's own video (friends together, or somebody further back in the room; once you are with her only somebody next to her) => skip
     groupConfirmMs: 1500, // the group must be on screen this long if it could still be a switch to the next stranger (else 0.6 s: GroupWatch)
 
     // ---- Skip word and pause word (taught by saying them three times; only features are kept, in this browser) ----

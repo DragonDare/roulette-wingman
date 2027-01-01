@@ -413,7 +413,7 @@
         `<span class="n m" title="Males: ${c.males || 0}">♂ <b>${num(c.males)}</b></span>` +
         `<span class="n f" title="Females: ${c.females || 0}">♀ <b>${num(c.females)}</b></span>` +
         `<span class="n" title="Unclear: ${c.unclear || 0} left before a face or voice was detected">? <b>${num(c.unclear)}</b></span>` +
-        `<span class="n g" title="Group chats (3+ people), always skipped: ${c.groups || 0}">${ICON.group}<b>${num(c.groups)}</b></span>`;
+        `<span class="n g" title="Not alone: ${c.groups || 0} (group chats, or 2+ people in one video)">${ICON.group}<b>${num(c.groups)}</b></span>`;
       set(
         fields.stats,
         'innerHTML',

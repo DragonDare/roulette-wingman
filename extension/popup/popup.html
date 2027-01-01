@@ -24,7 +24,7 @@
         <div class="m"><b id="sMales">0</b><span>♂ males</span></div>
         <div class="f"><b id="sFemales">0</b><span>♀ females</span></div>
         <div class="u" title="Left before a face or voice was detected"><b id="sUnclear">0</b><span>? unclear</span></div>
-        <div class="g" title="Group chats (3+ people)"><b id="sGroups">0</b><span>👥 groups</span></div>
+        <div class="g" title="Not alone: group chats, or 2+ people in one video"><b id="sGroups">0</b><span>👥 groups</span></div>
       </div>
       <p class="hint" id="skipBreakdown"></p>
       <button id="resetStats" class="link" title="Reset all counters to zero">reset</button>
@@ -72,8 +72,8 @@
         <span>Skip group chats (3+ people)</span>
         <label class="switch"><input type="checkbox" id="skipGroups" /><span></span></label>
       </label>
-      <label class="row" title="Two or more people in the stranger's own video (friends together, also all women): skip. Only women on their own stay. Also when a friend joins later (after about 3 s). Keep (Alt+Shift+K) still keeps them.">
-        <span>Only people on their own (skip 2+ in one video)</span>
+      <label class="row" title="Two or more people to be seen in the stranger's own video: friends together (also all women), or somebody further back in the room. Skip: only people on their own stay. Posters, photos and screens don't count. Once a woman has been announced, or you are talking to her, only somebody who sits down right next to her counts (after about 3 s), not somebody who walks through behind her. Keep (Alt+Shift+K) still keeps them. Switched off: pairs and groups stay.">
+        <span>Only people on their own (skip 2+ in one room)</span>
         <label class="switch"><input type="checkbox" id="onlyAlone" /><span></span></label>
       </label>
     </section>
