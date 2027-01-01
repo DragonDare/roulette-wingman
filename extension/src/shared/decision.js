@@ -149,11 +149,12 @@
    * for somebody next to her is added (both answers may be unsure, and agree). `seen`: this much will do if a small face was found as
    * well that has moved by itself again and again (a television does that, too, but it looks like nobody). `hold`, `clear`: as above, for
    * the moment she is announced; but as long as it clearly looks like somebody and there were too few looks, she isn't, for up to twice
-   * ALONE.doubtMs. Photos that weren't used for teaching it: above 1.3 for 1 of 992 women on their own, for 12 of 1157 people with
-   * pictures, screens and mirrors hung up around them, and for 78 of 100 with somebody further back. Without a face to be found: above
-   * 2.5 for 1 of 250 on their own, and for 71 of 100 with somebody else.
+   * ALONE.doubtMs. Photos that weren't used for teaching it: above 1.7 for 1 of 1158 people on their own, for 3 of 914 with pictures and
+   * screens hung up around them, for 5 of 150 in front of a mirror, for 83 of 100 women with somebody further back, and for 56 of 100
+   * with only an arm or a shoulder of somebody at the edge. Without a face to be found: above 3.5 for none of 247 on their own, and for
+   * 71 of 100 with somebody else.
    */
-  const ROOM = { looks: 4, ms: 800, few: 3, slow: 1200, from: 250, skip: 1.3, seen: 0.5, faceless: 2.5, hold: -0.25, clear: -1.2 };
+  const ROOM = { looks: 4, ms: 800, few: 3, slow: 1200, from: 250, skip: 1.7, seen: 1.1, faceless: 3.5, hold: 0.25, clear: -1.2 };
   /**
    * ... and how much that says about a second face, together with the close look at it (motion.js: `real`), if there was one. It is added
    * to what its own movement says (`sum`): somebody from 2.5 on. Fitted to 1795 pairs with two faces and 232 people with a picture of
@@ -451,7 +452,7 @@
       if (!enough || !l.slice(-2).every((s) => s.room > 0)) return false;
       const room = this.room(1, l);
       if (l.every((s) => s.face)) return room >= (l[l.length - 1].moves ? ROOM.seen : ROOM.skip);
-      return room > 0 && room + Math.max(0, l.reduce((a, s) => a + s.z, 0) / l.length) >= ROOM.faceless;
+      return room + Math.max(0, l.reduce((a, s) => a + s.z, 0) / l.length) >= ROOM.faceless;
     }
     /** ... the looks that count for it: those with her face, if there are some */
     roomLooks() {
