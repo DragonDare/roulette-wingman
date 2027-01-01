@@ -64,6 +64,12 @@ clip_hidden.json
   output for FairFace photos (Karkkainen & Joo, WACV 2021, CC BY 4.0) and Myntra product photos
   (Fashion Product Images dataset). It contains no pictures.
 
+clip_scene.json / clip_scene.bin
+  The last two layers of CLIP's image encoder (see clip_body) and what follows them, taught by
+  training/alone_head.py to say whether somebody else is in the picture. Learned from photos of
+  Open Images V7 (Google LLC and the photographers on Flickr; labels CC BY 4.0, photos CC BY 2.0):
+  https://storage.googleapis.com/openimages/web/index.html. It contains no pictures.
+
 kws_encoder.onnx / kws_warm.onnx / kws_feat.bin / kws_common.bin / kws_speech.bin / kws_text.* (skip word; is the stranger talking)
   Encoder of the keyword-spotting model sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01
   (k2-fsa / Next-gen Kaldi): https://github.com/k2-fsa/sherpa-onnx

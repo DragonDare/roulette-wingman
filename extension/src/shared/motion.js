@@ -498,6 +498,19 @@
 
   const SOMEBODY = 1;
   const PICTURE = -2;
+  /**
+   * How much the look of a face says, added to what its movement says: the second model has seen it with what is around it, a frame,
+   * the wall, shoulders (body-net.js, faceReal: odds, > 0: rather a real face than one on a picture). Whoever goes on moving is
+   * somebody in the end, and what stands perfectly still for long is not. Of 11,000 faces that weren't used for teaching it, 91 of 100
+   * real ones are above 1.4, and 5 of 100 on pictures. (Below -3 there is one real face for 160 on pictures.)
+   * @param main the only face there is, or the one that looks most real: that may be her, in the dark. Looking like a picture is never
+   *   enough then, it must stand still as well: or she would be "nobody there", and be skipped for it. (Until that is clear nobody
+   *   is judged: see `flat`)
+   */
+  const LOOKS_REAL = 3;
+  const FLAT = -0.5; // below that it looks like a picture: 92 of 100 on pictures do, and 3 of 100 real ones
+  const LOOKS_FLAT = -5;
+  const appearance = (r, main = false) => Math.max(main ? -1.5 : LOOKS_FLAT, Math.min(LOOKS_REAL, 1.2 * (r - 1.2)));
   /** One face, over several looks. */
   class Track {
     constructor(now) {
@@ -512,6 +525,26 @@
       this.cam = null; // and the camera
       this.rest = null; // ... and how well the room fits to that
       this.way = []; // the last looks: how far
+      this.asked = 0; // so often the second model has looked at it,
+      this.real = null; // ... and what it says on average (odds)
+      this.main = false; // it is the only one, or looks more real than the others
+    }
+    /** The second model has looked at this face. @param r see appearance */
+    seen(r) {
+      this.real = this.real == null ? r : (this.real * this.asked + r) / (this.asked + 1);
+      this.asked++;
+    }
+    /** It looks like a picture, and hasn't moved so often by itself that this doesn't matter. */
+    get flat() {
+      return this.real != null && this.real < FLAT && !(this.moves >= 3 && this.sum + appearance(this.real) >= SOMEBODY);
+    }
+    /** What its look says (see appearance). */
+    get look() {
+      return this.real == null ? 0 : appearance(this.real, this.main);
+    }
+    /** What movement and look say together: above 0 for somebody, below for a picture. */
+    get total() {
+      return this.sum + this.look;
     }
     /** How far it usually moves from one look to the next (px); null: not known. */
     get usual() {
@@ -531,11 +564,17 @@
      * One movement is enough at first. Who has moved often enough is somebody for good, however still they sit then.
      */
     get alive() {
-      return this.forGood || this.sum >= SOMEBODY ? true : this.sum <= PICTURE ? false : null;
+      // (after so many movements nothing else counts any more)
+      if (this.moves >= 6 && this.sum >= 6) return true;
+      return !this.flat && (this.forGood || this.total >= SOMEBODY) ? true : this.total <= PICTURE ? false : null;
+    }
+    /** It stands still while the camera or somebody else moves: a picture, whatever it looks like. */
+    get still() {
+      return this.sum <= PICTURE;
     }
     /** Enough to be a second person beside somebody. */
     get certain() {
-      return this.moves >= 2 && this.sum >= 2.5;
+      return !this.flat && this.total >= 2.5 && (this.moves >= 2 || this.asked >= 2);
     }
   }
 
@@ -637,6 +676,6 @@
     }
   }
 
-  CRGA.motion = { picture, camera, shiftAt, own, Watch };
+  CRGA.motion = { picture, camera, shiftAt, own, Watch, Track };
   if (typeof module !== 'undefined' && module.exports) module.exports = CRGA;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

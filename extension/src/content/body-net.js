@@ -9,8 +9,12 @@
  * banyan undershirt", "a woman wearing a kurti", "an empty room", ...), which are still used
  * when models/clip_hidden.json is missing.
  *
+ * It also answers "is somebody else there?" from the whole picture (sceneLook): a friend who is turned away or half out of the
+ * picture has no face to count. The last steps for that are its own (models/clip_scene.*, training/alone_head.py).
+ *
  *   await CRGA.bodyNet.load();          // ~90 MB, loaded the first time it's needed
  *   const p = await CRGA.bodyNet.classify(video);   // { man, woman, none, ms }
+ *   const s = await CRGA.bodyNet.sceneLook(video);  // { several: > 0: more likely several people than one, real }
  */
 (function () {
   const CRGA = (globalThis.CRGA = globalThis.CRGA || {});
@@ -128,6 +132,8 @@
       await net.classify(canvas); // the remaining steps, as they are used later
       alive();
       net.ready = true;
+      // (nobody waits for this one: until it's there, only faces are counted)
+      gently(() => loadScene(base, alive)).catch((e) => my === gen && note(`body: scene missing (${String(e).slice(0, 60)})`));
     }).catch((err) => {
       if (my === gen) {
         net.error = err;
@@ -136,6 +142,89 @@
       throw err;
     });
     return loading;
+  };
+
+  // ---------- "is somebody else there?": the last steps for that ----------
+  net.scene = null; // what the file says, once it's ready
+  async function loadScene(base, alive) {
+    const spec = await fetch(base + 'clip_scene.json').then((r) => (r.ok ? r.json() : null), () => null);
+    if (!spec) return;
+    const file = await (await fetch(base + spec.file)).arrayBuffer();
+    alive();
+    const big = new Uint8Array(file, 0, spec.int8);
+    const f32 = new Float32Array(file.slice(spec.int8));
+    const S = { layers: [] };
+    try {
+      const get = (name) => {
+        const t = spec.tensors[name];
+        if (t.f) return TF.tensor(f32.slice(t.f[0], t.f[0] + prod(t.f[1])), t.f[1], 'float32');
+        return unpack(big.slice(t.q[0], t.q[0] + prod(t.q[1])), t.q[1], f32.slice(t.scale[0], t.scale[0] + t.q[1][0]));
+      };
+      for (let i = 0; i < spec.layers; i++) {
+        S.layers.push({});
+        for (const n of LAYER) {
+          S.layers[i][n] = get(`${i}.${n}`);
+          if (!spec.tensors[`${i}.${n}`].q) continue;
+          await gpuDone(); // (one after the other: the page and the checks have their turn in between)
+          alive();
+        }
+      }
+      for (const n of ['ln.w', 'ln.b', 'key.w', 'key.b', 'ask', 'out.w', 'out.b']) S[n] = get(n);
+      await precompile(() => [sceneAnswer(TF.zeros([1 + (net.spec.size / net.spec.patch) ** 2, net.spec.width]), S)]);
+      alive();
+    } catch (e) {
+      TF.dispose(tensorsOf(S));
+      throw e;
+    }
+    net.W.scene = S;
+    net.scene = spec;
+    note('body: scene ready');
+  }
+  const tensorsOf = (W) => Object.values(W).flatMap((v) => (v instanceof TF.Tensor ? [v] : v && typeof v === 'object' ? tensorsOf(v) : []));
+  /** The picture after all layers [50, 768] -> [several people?, anybody real?] (> 0: more likely than not) */
+  const sceneAnswer = (h, S) =>
+    TF.tidy(() => {
+      const D = net.spec.width;
+      const x = layerNorm(h, S['ln.w'], S['ln.b']);
+      const parts = x.slice([1, 0], [h.shape[0] - 1, D]); // (the 7 x 7 squares of the picture)
+      const where = TF.softmax(TF.matMul(S.ask, linear(parts, S['key.w'], S['key.b']), false, true).div(8)); // [4, 49]: four places worth a look
+      const all = TF.concat([x.slice([0, 0], [1, D]), parts.mean(0, true), TF.matMul(where, parts)], 0);
+      return linear(all.reshape([1, all.size]), S['out.w'], S['out.b']).squeeze();
+    });
+  /**
+   * Is somebody else in this picture, next to the person whose face is seen? (People on posters and photos are nobody.)
+   * @param pictures faces on the wall that are known as such: painted over, as in classify()
+   * @returns { several: > 0: more likely several people than one, real: > 0: more likely somebody real is there than nobody, or only
+   *   pictures } (both odds); or null: can't tell (yet)
+   */
+  net.sceneLook = async function sceneLook(source, pictures = []) {
+    if (!net.scene) return null;
+    return several(letterboxed(source, pictures));
+  };
+  async function several(x) {
+    const { W } = net;
+    const S = W.scene;
+    const out = TF.tidy(() => sceneAnswer(run(steps({ ...W, layers: [...W.layers.slice(0, W.layers.length - S.layers.length), ...S.layers] }).slice(0, -1), x), S));
+    x.dispose();
+    const [z, real, face] = await out.data();
+    out.dispose();
+    return { several: z, real, face };
+  }
+  /**
+   * Is this face a real one, or on a picture (a poster, a photo, a screen)? Seen with what is around it: a frame, the wall, shoulders.
+   * @param box the face, in the video's own pixels: { x, y, width, height }
+   * @returns odds: > 0: more likely a real one; or null: can't tell (yet)
+   */
+  net.faceReal = async function faceReal(source, box) {
+    if (!net.scene) return null;
+    const S = net.spec.size;
+    const side = 3.5 * Math.max(box.width, box.height);
+    ctx.fillStyle = 'rgb(128,128,128)';
+    ctx.fillRect(0, 0, S, S);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(source, box.x + box.width / 2 - side / 2, box.y + box.height / 2 + 0.12 * side - side / 2, side, side, 0, 0, S, S);
+    return (await several(picture())).face ?? null;
   };
 
   const LAYER = ['ln1.w', 'ln1.b', 'ln2.w', 'ln2.b', 'q.w', 'q.b', 'k.w', 'k.b', 'v.w', 'v.b', 'out.w', 'out.b', 'fc1.w', 'fc1.b', 'fc2.w', 'fc2.b'];
@@ -272,15 +361,16 @@
     return out;
   }
 
-  /** x: [1, 224, 224, 3] normalised -> [1, 512] unit-length image embedding */
-  const embed = (x, W = net.W) =>
+  const run = (list, x) =>
     TF.tidy(() =>
-      steps(W).reduce((h, step) => {
+      list.reduce((h, step) => {
         const next = half(() => TF.tidy(() => step(h)));
         if (h !== x) h.dispose(); // (its memory goes to the next steps)
         return next;
       }, x),
     );
+  /** x: [1, 224, 224, 3] normalised -> [1, 512] unit-length image embedding */
+  const embed = (x, W = net.W) => run(steps(W), x);
 
   /**
    * The first run compiles the shaders, if that couldn't be done before. In one go that blocks the page
@@ -328,7 +418,6 @@
     return 1 / (1 + Math.exp(-(Math.log(q / (1 - q)) + by)));
   }
 
-  /** P(man / woman / nobody) for the whole picture (letter-boxed into a square, grey bars). */
   /** Paints over a face on the wall, and what belongs to it, in the colour around it. (r: { x, y, width, height }, the face in the canvas) */
   function cover(r) {
     const S = net.spec.size;
@@ -346,9 +435,8 @@
     ctx.fillRect(x, y, w, h);
   }
 
-  /** @param pictures faces on the wall that it must not see: [{ x, y, width, height }] in the video's own pixels */
-  net.classify = async function classify(source, pictures = []) {
-    const t0 = performance.now();
+  /** The whole picture in a grey square, as the network's input. @param pictures faces on the wall that it must not see: [{ x, y, width, height }] in the video's own pixels */
+  function letterboxed(source, pictures) {
     const S = net.spec.size;
     const sw = source.videoWidth || source.width;
     const sh = source.videoHeight || source.height;
@@ -359,7 +447,12 @@
     ctx.fillRect(0, 0, S, S);
     ctx.drawImage(source, (S - w) / 2, (S - h) / 2, w, h);
     for (const f of pictures) cover({ x: (S - w) / 2 + k * f.x, y: (S - h) / 2 + k * f.y, width: k * f.width, height: k * f.height });
-    const x = picture();
+    return picture();
+  }
+  /** P(man / woman / nobody) for the whole picture. @param pictures see letterboxed() */
+  net.classify = async function classify(source, pictures = []) {
+    const t0 = performance.now();
+    const x = letterboxed(source, pictures);
     const probs = TF.tidy(() => answer(embed(x)));
     x.dispose();
     const p = await probs.data();
@@ -435,16 +528,18 @@
     return out;
   };
 
+  /** The same for sceneLook. -> [[several, real] x N] */
+  net.scenePixels = async function scenePixels(pixels) {
+    const out = [];
+    for (let i = 0; i < pixels.shape[0]; i++) out.push(Object.values(await several(TF.tidy(() => normalise(pixels.slice([i], [1]))))));
+    return out;
+  };
+
   net.precision = precision;
   net.dispose = function dispose() {
     if (!net.W) return;
-    const all = [];
-    for (const [k, v] of Object.entries(net.W)) {
-      if (k === 'layers') v.forEach((L) => all.push(...Object.values(L)));
-      else all.push(v);
-    }
-    TF.dispose(all);
-    net.W = null;
+    TF.dispose(tensorsOf(net.W));
+    net.W = net.scene = null;
     net.ready = false;
     loading = null;
   };

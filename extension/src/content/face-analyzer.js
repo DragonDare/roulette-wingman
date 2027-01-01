@@ -383,8 +383,9 @@
         const watch = watchOf(video);
         const size = dets.map(({ box }) => (watch.at(box)?.alive === false ? 0 : Math.min(box.width, box.height)));
         const least = 0.5 * Math.max(0, ...size);
+        const main = size.indexOf(Math.max(...size));
         for (let i = 0; i < pm.length; i++) {
-          if (!tb.faceUnsure(pm[i]) || !size[i] || size[i] < least) continue;
+          if (!tb.faceUnsure(pm[i]) || !size[i] || size[i] < least || (face.mainOnly && i !== main)) continue;
           const look = await tb.faceLook(video, GN.cropFor(boxes[i]));
           young[i] = look.young;
           if (face.ageOnly) continue; // (the double-check is turned off in the popup)
@@ -459,6 +460,7 @@
   };
 
   face.ageOnly = false; // ask it only about the age
+  face.mainOnly = false; // ... and only about the biggest face (who is next to them doesn't matter: two people are skipped in either case)
   face.tiebreak = null; // set by main.js to CRGA.bodyNet when the face tie-breaker is on and loaded
   /** diagnostics: which graphics chip does the work */
   face.graphics = function graphics() {
